@@ -13,7 +13,8 @@
     "isolatedModules": true,
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
-    "types": []
+    "types": [],
+    "paths": { "matrix-js-sdk": ["../demo/node_modules/matrix-js-sdk"], "matrix-js-sdk/*": ["../demo/node_modules/matrix-js-sdk/*"] }
   },
   "include": ["src"]
 }

@@ -106,11 +106,28 @@ function row(t: TaggedThread, label: string, col: number, open: () => void, only
     class: 'prow chat-row src-row', role: 'button', tabindex: '0', 'data-msg-thread': t.id, 'data-chat-src': t.source,
     style: `--src:${sourceColor(t.source)};--col:${col}`, onclick: open, onkeydown: activateKey(open),
   }, [
-    el('div', { class: 'who' }, [el('b', {}, [t.title]), el('small', { class: 'meta src-tag' }, [S.chatFrom(label)])]),
+    el('div', { class: 'who' }, [el('b', {}, [t.title]), el('small', { class: 'meta src-tag' }, [S.chatFrom(label)]), t.network ? el('small', { class: 'meta src-tag src-net', 'data-chat-network': t.network }, [t.network]) : null]), // c30 matrix-rooms-live
     t.lastAt ? el('span', { class: 'when' }, [ageLabel(t.lastAt, Date.now())]) : null,
     t.unread > 0 ? el('span', { class: 'dot', role: 'img', 'aria-label': S.chatTabUnread(t.unread) }) : null,
     el('button', { class: 'btn btn-ghost btn-sm', 'data-chat-only': `${t.source}:${t.id}`, onclick: (e: Event) => { e.stopPropagation(); only() } }, [S.chatOnlyThis]),
   ])
+}
+
+/** c31 matrix-review-fixes (M6): a source reports a change that moves no row (a new message in a room that stays where it is): update that row in place (title, age, unread dot). */
+export function patchThreadRow(root: ParentNode, source: string, t: ThreadSummary): void {
+  for (const r of root.querySelectorAll('[data-msg-thread]')) {
+    if (r.getAttribute('data-msg-thread') !== t.id || r.getAttribute('data-chat-src') !== source) continue
+    const title = r.querySelector('.who b')
+    if (title && title.textContent !== t.title) title.textContent = t.title
+    const only = r.querySelector('[data-chat-only]')
+    const age = t.lastAt ? ageLabel(t.lastAt, Date.now()) : ''
+    const when = r.querySelector('.when')
+    if (when) { if (when.textContent !== age) when.textContent = age } else if (age) r.insertBefore(el('span', { class: 'when' }, [age]), r.querySelector('.dot') ?? only)
+    const dot = r.querySelector('.dot')
+    if (t.unread <= 0) dot?.remove()
+    else if (dot) dot.setAttribute('aria-label', S.chatTabUnread(t.unread))
+    else r.insertBefore(el('span', { class: 'dot', role: 'img', 'aria-label': S.chatTabUnread(t.unread) }), only)
+  }
 }
 
 function combinedBody(d: CombinedDeps, selection: string[], labels: Record<string, string>): HTMLElement {

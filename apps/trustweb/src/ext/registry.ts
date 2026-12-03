@@ -97,6 +97,8 @@ export interface ThreadSummary {
   unread: number
   /** The TrustWeb person this thread is with, when known. */
   peerId?: string
+  /** c30 matrix-rooms-live: the chat network a bridge carries this room from (display name, e.g. WhatsApp); absent for a plain room. */
+  network?: string
 }
 
 /** Wave 27: a messenger the Chat screen can extend into (Geb, Signal/Molly, Matrix). live = reachable now, archive = imported read-only. */

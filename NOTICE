@@ -40,3 +40,8 @@ the user's own Phanpy address in a sandboxed frame; no Phanpy code is
 bundled with TrustWeb. The default address, https://phanpy.trustweb.one/,
 serves the unmodified release 2026.10.09.febb38d (phanpy-dist.tar.gz) as
 static files on its own origin, with Phanpy's MIT LICENSE beside it.
+
+matrix-js-sdk (https://github.com/matrix-org/matrix-js-sdk), Apache License 2.0, Copyright The Matrix.org
+Foundation C.I.C. and contributors, with its Rust end-to-end-encryption core compiled to WebAssembly
+(@matrix-org/matrix-sdk-crypto-wasm, Apache-2.0). Bundled into a lazy chunk that loads only after a signed-in
+person opens Chat with "read here" on (apps/trustweb/src/ext/matrix/matrix_engine.ts).

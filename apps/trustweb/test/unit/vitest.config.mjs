@@ -5,7 +5,10 @@
 // Run from apps/demo (it has the toolchain):
 //   cd <repo>/apps/demo && node_modules/.bin/vitest run \
 //     --config ../trustweb/test/unit/vitest.config.mjs --root ../trustweb
+// c31: matrix_engine.ts imports matrix-js-sdk, which lives in apps/demo/node_modules (the engine unit test stubs it).
+const sdk = new URL('../../../demo/node_modules/matrix-js-sdk', import.meta.url).pathname
 export default {
+  resolve: { alias: { 'matrix-js-sdk': sdk } },
   test: {
     globals: true,
     environment: 'node',
