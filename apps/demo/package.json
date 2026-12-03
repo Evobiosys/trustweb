@@ -27,6 +27,7 @@
     "@resource-web/transport": "workspace:*",
     "@resource-web/wot-policy": "workspace:*",
     "jsqr": "^1.4.0",
+    "matrix-js-sdk": "45.2.0",
     "multiformats": "^14.0.4",
     "nostr-tools": "^2.25.5",
     "qrcode": "^1.5.4"

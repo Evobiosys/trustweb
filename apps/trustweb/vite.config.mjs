@@ -458,7 +458,8 @@ function devSuggestions(command) {
 }
 
 export default ({ command }) => ({
-  resolve: { alias: { '@web-curator': path.join(crm, 'src/embed.ts') } },
+  // c30: matrix-js-sdk lives in apps/demo/node_modules (this app has none); only src/ext/matrix/matrix_engine.ts imports it.
+  resolve: { alias: { '@web-curator': path.join(crm, 'src/embed.ts'), 'matrix-js-sdk': path.resolve(here, '../demo/node_modules/matrix-js-sdk') } },
   // Svelte lives in apps/crm/node_modules: pre-bundled it would be a second runtime next to the one the Curator's own modules import.
   optimizeDeps: { exclude: ['svelte'] },
   define: {

@@ -1708,6 +1708,9 @@ export const S = {
     noText: 'No recent text messages.',
     roomInfo: 'About this view',
     roomHint: 'Read only: the last 30 text messages. Encrypted messages are not shown here, and TrustWeb cannot send. Element X does both.',
+    /* c30 matrix-engine */
+    noteOtherTab: 'Matrix chats are open in another tab of this browser, so encrypted messages cannot be read in this tab.',
+    noteFailed: 'The reader for encrypted messages did not start in this browser, so encrypted messages cannot be read here. They open in Element X.',
   },
   // Wave 27 (msg-geb): Geb through a bridge on the user's own computer (src/ext/geb).
   whatsapp: {

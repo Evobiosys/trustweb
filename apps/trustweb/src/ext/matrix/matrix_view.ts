@@ -8,10 +8,12 @@ import { S } from '../../strings'
 import type { ExtHooks, MessengerSource, ThreadSummary } from '../registry'
 import { DEFAULT_HOMESERVER, ELEMENT_LINK, elementXUri, loginTokenFrom, normalizeHomeserver, parseMessages, parseSession, parseSync, pickLogin, ssoRedirectUrl, type MatrixSession } from './matrix'
 import { createClient } from './matrix_io'
+import { browserEngineHost, type EngineHost } from './matrix_engine_host' // c30 matrix-engine
 
 const SESSION_KEY = 'trustweb.matrix.session'
 const PENDING_KEY = 'trustweb.matrix.sso-hs'
 const READ_HERE_KEY = 'trustweb.matrix.read-here'
+const LAST_HS_KEY = 'trustweb.matrix.last-hs' // c30 matrix-engine: the server that last signed in, the next prefill
 /** Where Element X is installed from, for servers whose login TrustWeb can't do. */
 const ELEMENT_X_LINK = 'https://element.io/download'
 
@@ -34,7 +36,10 @@ function codeField(target: string, toast: (m: string) => void): HTMLElement {
   return el('div', { class: 'row' }, [box, el('button', { class: 'btn btn-ghost btn-sm', 'data-matrix-copy': '', onclick: () => { void navigator.clipboard?.writeText(box.value).then(() => toast(T.copied), () => { box.select(); toast(box.value) }) } }, [T.copy])])
 }
 
-export function matrixMessenger(h: ExtHooks): MessengerSource {
+/** c30 matrix-engine: a new sign-in is why one signs in now, so reading here is on; the server is remembered for the next prefill. Existing sessions keep their setting. */
+const adopt = (s: MatrixSession): void => { keepSession(s); localStorage.setItem(READ_HERE_KEY, '1'); localStorage.setItem(LAST_HS_KEY, s.hs) }
+
+export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHost((id) => { const cur = loadSession(); if (cur) keepSession({ ...cur, deviceId: id }) })): MessengerSource {
   let cache: ThreadSummary[] = []
 
   /** Back from the SSO page: ?loginToken=... plus the server we sent them to. */
@@ -44,7 +49,7 @@ export function matrixMessenger(h: ExtHooks): MessengerSource {
     localStorage.removeItem(PENDING_KEY)
     const u = new URL(location.href); u.searchParams.delete('loginToken')
     history.replaceState(history.state, '', u.pathname + u.search + u.hash)
-    void client.loginToken(pendingHs, token).then((s) => { keepSession(s); h.redraw() }, () => h.toast(T.signInFailed))
+    void client.loginToken(pendingHs, token).then((s) => { adopt(s); h.redraw() }, () => h.toast(T.signInFailed))
   }
 
   const readRoom = (s: MatrixSession, id: string): void => {
@@ -69,10 +74,10 @@ export function matrixMessenger(h: ExtHooks): MessengerSource {
   const openElementX = (id: string): void => openLocalFirst(elementXUri(id), ELEMENT_LINK(id), browserOpenEnv())
 
   const setup = (): void => {
-    const hsField = el('input', { class: 'field', value: DEFAULT_HOMESERVER, 'aria-label': T.server, autocomplete: 'off', inputmode: 'url', 'data-matrix-server': '' }) as HTMLInputElement
+    const hsField = el('input', { class: 'field', value: localStorage.getItem(LAST_HS_KEY) ?? DEFAULT_HOMESERVER, 'aria-label': T.server, autocomplete: 'off', inputmode: 'url', 'data-matrix-server': '' }) as HTMLInputElement
     const out = el('div', { 'data-matrix-signin': '' })
     const note = el('p', { class: 'meta', role: 'status', 'data-matrix-note': '' })
-    const finish = (s: MatrixSession): void => { keepSession(s); history.back(); h.redraw() }
+    const finish = (s: MatrixSession): void => { adopt(s); history.back(); h.redraw() }
     const check = async (): Promise<void> => {
       const typed = normalizeHomeserver(hsField.value)
       if (!typed) { note.textContent = T.badServer; return }
@@ -131,6 +136,8 @@ export function matrixMessenger(h: ExtHooks): MessengerSource {
     threads: async () => {
       const s = loadSession()
       if (!s) return []
+      // c30 matrix-engine: with "read here" on the encrypted reader starts (lazy chunk); a refusal shows one plain line (matrix_engine_host.ts).
+      if (localStorage.getItem(READ_HERE_KEY) === '1' && !host.engine() && !host.note()) void host.start(s).then(() => { if (host.note()) h.redraw() })
       cache = parseSync(await client.sync(s), h.state().people)
       return cache
     },
@@ -140,7 +147,7 @@ export function matrixMessenger(h: ExtHooks): MessengerSource {
       const s = loadSession()
       const readHere = el('input', { type: 'checkbox', 'data-matrix-read-here': '' }) as HTMLInputElement
       readHere.checked = localStorage.getItem(READ_HERE_KEY) === '1'
-      readHere.addEventListener('change', () => { if (readHere.checked) localStorage.setItem(READ_HERE_KEY, '1'); else localStorage.removeItem(READ_HERE_KEY) })
+      readHere.addEventListener('change', () => { if (readHere.checked) localStorage.setItem(READ_HERE_KEY, '1'); else { localStorage.removeItem(READ_HERE_KEY); host.stop() } })
       return [
         el('details', { class: 'meta', 'data-matrix-account': '' }, [
           el('summary', {}, [T.account]),
@@ -148,14 +155,15 @@ export function matrixMessenger(h: ExtHooks): MessengerSource {
           el('label', {}, [readHere, ' ' + T.readHere]),
           el('p', {}, [T.roomHint]),
           s?.userId ? codeField('@' + s.userId.replace(/^@/, ''), h.toast) : null,
-          el('button', { class: 'btn btn-ghost btn-sm', 'data-matrix-off': '', onclick: () => { setSourceOff('matrix', true); h.redraw() } }, [T.switchOff]),
+          el('button', { class: 'btn btn-ghost btn-sm', 'data-matrix-off': '', onclick: () => { host.stop(); setSourceOff('matrix', true); h.redraw() } }, [T.switchOff]),
           el('button', { class: 'btn btn-ghost btn-sm', 'data-matrix-logout': '', onclick: () => {
             const cur = loadSession()
             localStorage.removeItem(SESSION_KEY)
-            if (cur) void client.logout(cur).catch(() => undefined)
+            if (cur) void host.signOut(cur, () => client.logout(cur)) // c30 matrix-engine: server logout, then the crypto store on this device goes
             h.toast(T.signedOut); h.redraw()
           } }, [T.signOut]),
         ]),
+        ...(host.note() ? [el('p', { class: 'meta', 'data-matrix-engine-note': host.note() as string }, [host.note() === 'other-tab' ? T.noteOtherTab : T.noteFailed])] : []), // c30 matrix-engine
       ]
     },
   }
