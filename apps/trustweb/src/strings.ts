@@ -1715,6 +1715,20 @@ export const S = {
     earlier: 'Earlier messages',
     attachment: (name: string) => `Attachment: ${name}`,
     verifyHint: 'Some older messages stay closed until this device is verified. Verifying it unlocks them.',
+    /* c30 matrix-verify */
+    stepVerify: 'Verify this device (optional)',
+    done: 'Done',
+    verifyYes: 'This device is verified.',
+    verifyNo: 'This device is not verified yet.',
+    verifyKey: 'Recovery key',
+    verifyInfoLabel: 'About the recovery key',
+    verifyInfo: 'The recovery key is the long code Element showed you when you set up recovery (spaces do not matter). It lets this device prove it is yours, so your bridges share the keys for older messages with it. TrustWeb uses it once, right now, and never stores it: it is not saved on this device, not synced and not sent anywhere but your own server.',
+    verifyBtn: 'Verify this device',
+    verifyEmpty: 'Type or paste your recovery key first.',
+    verifyBadKey: 'That recovery key did not match. Check it and try again.',
+    verifyNoRecovery: 'This account has no recovery set up yet. Set up recovery in Element first.',
+    verifyNetwork: 'No connection to your Matrix server right now. Try again.',
+    verifyRestored: (n: number) => (n === 1 ? 'Verified. 1 message key restored.' : `Verified. ${n} message keys restored.`),
   },
   // Wave 27 (msg-geb): Geb through a bridge on the user's own computer (src/ext/geb).
   whatsapp: {

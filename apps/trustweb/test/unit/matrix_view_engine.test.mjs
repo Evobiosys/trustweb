@@ -335,3 +335,150 @@ describe('room page from the engine', () => {
     expect(root.textContent).toContain(S.matrix.noText)
   })
 })
+
+/* c30 matrix-verify */
+const KEY = 'EsTc 1Fgh Jk2m NpQr StUv WxYz 3456 789A BCDE FGHJ'
+const verifyEngine = (over = {}) => {
+  let state = { crossSigningOnAccount: true, deviceVerified: false, backup: 'available' }
+  return {
+    rooms: () => [], timeline: () => [], onChange: () => () => {}, verifyState: async () => state,
+    verifyWithRecoveryKey: vi.fn(async () => { state = { ...state, deviceVerified: true, backup: 'restored' }; return { ok: true, restored: 42 } }),
+    ...over,
+  }
+}
+const details = async (engine) => {
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session)); localStorage.setItem(READ_HERE_KEY, '1')
+  const k = mkHooks()
+  const src = matrixMessenger(k.h, stubHost({ engine: () => engine }))
+  const root = document.createElement('div'); root.append(...src.extra()); document.body.append(root)
+  await flush()
+  return { root, src }
+}
+const q = (root, name) => root.querySelector(`.${name}`)
+const type = (root, v) => { q(root, 'verify-key').value = v }
+
+describe('verify this device', () => {
+  afterEach(() => { document.body.replaceChildren() })
+  it('states whether this device is verified', async () => {
+    const a = await details(verifyEngine())
+    expect(q(a.root, 'verify-state').textContent).toBe(S.matrix.verifyNo)
+    document.body.replaceChildren()
+    const b = await details(verifyEngine({ verifyState: async () => ({ crossSigningOnAccount: true, deviceVerified: true, backup: 'restored' }) }))
+    expect(q(b.root, 'verify-state').textContent).toBe(S.matrix.verifyYes)
+  })
+  it('the key field is no password-manager or spell-check target', async () => {
+    const { root } = await details(verifyEngine())
+    const f = q(root, 'verify-key')
+    expect(f.getAttribute('autocomplete')).toBe('off')
+    expect(f.getAttribute('spellcheck')).toBe('false')
+    expect(f.getAttribute('autocapitalize')).toBe('none')
+    expect(f.getAttribute('autocorrect')).toBe('off')
+    expect(f.getAttribute('data-lpignore')).toBe('true')
+    expect(f.type).toBe('text')
+  })
+  it('a good key verifies, shows the count, clears the field, and is stored nowhere', async () => {
+    const e = verifyEngine()
+    const { root } = await details(e)
+    type(root, KEY)
+    q(root, 'verify-btn').click(); await flush(); await flush()
+    expect(e.verifyWithRecoveryKey).toHaveBeenCalledWith(KEY)
+    expect(q(root, 'verify-key').value).toBe('')
+    expect(q(root, 'verify-state').textContent).toBe(S.matrix.verifyYes)
+    expect(q(root, 'verify-result').textContent).toBe(S.matrix.verifyRestored(42))
+    const dump = JSON.stringify([{ ...localStorage }, { ...sessionStorage }])
+    expect(dump).not.toContain('EsTc')
+    expect(dump).not.toContain('FGHJ')
+  })
+  it('a wrong key: plain error, state unchanged, field cleared', async () => {
+    const e = verifyEngine({ verifyWithRecoveryKey: vi.fn(async () => ({ ok: false, reason: 'bad-key' })) })
+    const { root } = await details(e)
+    type(root, KEY)
+    q(root, 'verify-btn').click(); await flush(); await flush()
+    expect(q(root, 'verify-result').textContent).toBe(S.matrix.verifyBadKey)
+    expect(q(root, 'verify-state').textContent).toBe(S.matrix.verifyNo)
+    expect(q(root, 'verify-key').value).toBe('')
+  })
+  it('an account without recovery points to Element first, with a link', async () => {
+    const { root } = await details(verifyEngine({ verifyWithRecoveryKey: vi.fn(async () => ({ ok: false, reason: 'no-recovery' })) }))
+    type(root, KEY)
+    q(root, 'verify-btn').click(); await flush(); await flush()
+    expect(q(root, 'verify-result').textContent).toContain(S.matrix.verifyNoRecovery)
+    expect(q(root, 'verify-result').querySelector('a')?.getAttribute('href')).toMatch(/^https:\/\/element\.io\//)
+  })
+  it('no connection: its own plain error', async () => {
+    const { root } = await details(verifyEngine({ verifyWithRecoveryKey: vi.fn(async () => ({ ok: false, reason: 'network' })) }))
+    type(root, KEY)
+    q(root, 'verify-btn').click(); await flush(); await flush()
+    expect(q(root, 'verify-result').textContent).toBe(S.matrix.verifyNetwork)
+  })
+  it('an empty field asks for the key and calls nothing', async () => {
+    const e = verifyEngine()
+    const { root } = await details(e)
+    q(root, 'verify-btn').click(); await flush()
+    expect(e.verifyWithRecoveryKey).not.toHaveBeenCalled()
+    expect(q(root, 'verify-result').textContent).toBe(S.matrix.verifyEmpty)
+  })
+  it('the button is off while the check runs', async () => {
+    let release
+    const e = verifyEngine({ verifyWithRecoveryKey: vi.fn(() => new Promise((r) => { release = r })) })
+    const { root } = await details(e)
+    type(root, KEY)
+    q(root, 'verify-btn').click(); await flush()
+    expect(q(root, 'verify-btn').disabled).toBe(true)
+    q(root, 'verify-btn').click()
+    expect(e.verifyWithRecoveryKey).toHaveBeenCalledTimes(1)
+    release({ ok: false, reason: 'network' }); await flush(); await flush()
+    expect(q(root, 'verify-btn').disabled).toBe(false)
+  })
+  it('the info button says what the key is and that TrustWeb never stores it', async () => {
+    const { root } = await details(verifyEngine())
+    const hint = q(root, 'verify-info')
+    expect(hint.hidden).toBe(true)
+    q(root, 'verify-info-btn').click()
+    expect(hint.hidden).toBe(false)
+    expect(hint.textContent).toBe(S.matrix.verifyInfo)
+    expect(S.matrix.verifyInfo).toMatch(/never stores/i)
+  })
+  it('nothing to verify with while the engine is not running', async () => {
+    const { root } = await details(null)
+    expect(q(root, 'verify-key')).toBeNull()
+  })
+})
+
+describe('verify as the last setup step', () => {
+  const reply = (body, ok = true) => ({ ok, status: ok ? 200 : 404, json: async () => body })
+  const drive = async (host) => {
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (url.includes('well-known')) return reply({}, false)
+      if (url.endsWith('/login') && init?.method !== 'POST') return reply({ flows: [{ type: 'm.login.password' }] })
+      return reply({ access_token: 'tok-new', user_id: '@robin:example.test', device_id: 'DEV2' })
+    }))
+    const k = mkHooks()
+    const src = matrixMessenger(k.h, host)
+    const back = vi.spyOn(history, 'back').mockImplementation(() => {})
+    src.setup()
+    const root = document.createElement('div'); root.append(...k.pages[0].body)
+    root.querySelector('.field').value = 'https://hs.example.test'
+    root.querySelector('.btn').click(); await flush(); await flush()
+    root.querySelector('input[autocomplete=username]').value = 'robin'
+    root.querySelector('input[type=password]').value = 'pw-invented'
+    Array.from(root.querySelectorAll('.btn')).find((b) => b.hasAttribute('data-matrix-login')).click()
+    await flush(); await flush(); await flush()
+    return { root, back }
+  }
+  it('after sign-in the engine starts and the verify field shows, with Done', async () => {
+    let up = false
+    const engine = verifyEngine()
+    const host = stubHost({ start: async () => { up = true }, engine: () => (up ? engine : null) })
+    const { root, back } = await drive(host)
+    expect(q(root, 'verify-key')).not.toBeNull()
+    expect(back).not.toHaveBeenCalled()
+    Array.from(root.querySelectorAll('.btn')).find((b) => b.hasAttribute('data-matrix-done')).click()
+    expect(back).toHaveBeenCalled()
+  })
+  it('an engine that cannot start skips the step: back to Chat as before', async () => {
+    const { root, back } = await drive(stubHost({ note: () => 'failed' }))
+    expect(q(root, 'verify-key')).toBeNull()
+    expect(back).toHaveBeenCalled()
+  })
+})
