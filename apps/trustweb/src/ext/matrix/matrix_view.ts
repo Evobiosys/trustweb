@@ -3,19 +3,17 @@
 import { el } from '../../../../demo/src/ui/dom'
 import { ICONS } from '../../icons'
 import { browserOpenEnv, openLocalFirst } from '../../messenger_links'
-import { setSourceOff } from '../../messenger_combined_view'
+import { patchThreadRow, setSourceOff } from '../../messenger_combined_view'
 import { S } from '../../strings'
 import type { ExtHooks, MessengerSource, ThreadSummary } from '../registry'
 import { DEFAULT_HOMESERVER, ELEMENT_LINK, elementXUri, loginTokenFrom, matchPeer, normalizeHomeserver, parseMessages, parseSession, parseSync, pickLogin, ssoRedirectUrl, type MatrixSession } from './matrix'
 import { createClient } from './matrix_io'
 import { browserEngineHost, type EngineHost } from './matrix_engine_host' // c30 matrix-engine
 import { networkLabel } from './matrix_engine_map' // c30 matrix-rooms-live
+import { LAST_HS_KEY, PENDING_KEY, READ_HERE_KEY, SESSION_KEY } from './matrix_engine_names' // c31: the keys live with the wipe (M5)
 import type { EngineMsg, MatrixEngine } from './matrix_engine_types' // c30 matrix-rooms-live
 
-const SESSION_KEY = 'trustweb.matrix.session'
-const PENDING_KEY = 'trustweb.matrix.sso-hs'
-const READ_HERE_KEY = 'trustweb.matrix.read-here'
-const LAST_HS_KEY = 'trustweb.matrix.last-hs' // c30 matrix-engine: the server that last signed in, the next prefill
+const REDRAW_MS = 1000 // c31 M6: the Chat list redraws at most once a second
 /** Where Element X is installed from, for servers whose login TrustWeb can't do. */
 const ELEMENT_X_LINK = 'https://element.io/download'
 
@@ -54,24 +52,62 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
     void client.loginToken(pendingHs, token).then((s) => { adopt(s); h.redraw() }, () => h.toast(T.signInFailed))
   }
 
-  /** c30 matrix-rooms-live: one subscription per engine; a change redraws the Chat list only while that list is on screen. */
+  const chatOn = (): boolean => !!document.querySelector('[data-msg-merged]')
+  const fromEngine = (e: MatrixEngine): ThreadSummary[] => e.rooms().map((r) => { const peerId = r.dmUserId ? matchPeer(r.dmUserId, h.state().people) : undefined; return { id: r.id, title: r.title, lastAt: r.lastAt, unread: r.unread, ...(peerId ? { peerId } : {}), ...(r.network ? { network: networkLabel(r.network) } : {}) } }).sort((a, b) => b.lastAt - a.lastAt)
+
+  /** c30 matrix-rooms-live: one subscription per engine. c31 M6: the whole list redraws only when the SET or ORDER of rooms changes, at most once a second;
+   * a new message in a room that stays where it is patches that row in place. Nothing happens before the first sync (the REST rows are on screen until then). */
   let watched: MatrixEngine | null = null
   let unwatch: (() => void) | null = null
   let shown = ''
+  let lastRedraw = 0
+  let redrawTimer: ReturnType<typeof setTimeout> | undefined
+  const orderOf = (e: MatrixEngine): string => (e.synced() ? fromEngine(e).map((t) => t.id).join('\n') : '')
+  /** An open "Matrix account" or source menu would snap shut (and a verify result line vanish) on a redraw: wait until they are closed. */
+  const busy = (): boolean => !!document.querySelector('[data-matrix-account][open], [data-chat-source-pill][aria-expanded="true"]')
+  const redrawList = (): void => {
+    if (redrawTimer) return
+    const go = (): void => {
+      redrawTimer = undefined
+      if (!chatOn()) return
+      if (busy()) { redrawTimer = setTimeout(go, REDRAW_MS); return }
+      lastRedraw = Date.now(); h.redraw()
+    }
+    const wait = lastRedraw + REDRAW_MS - Date.now()
+    if (wait <= 0) go(); else redrawTimer = setTimeout(go, wait)
+  }
   const watch = (e: MatrixEngine): void => {
-    shown = JSON.stringify(e.rooms())
+    shown = orderOf(e)
     if (watched === e) return
     unwatch?.()
     watched = e
-    // Only a changed room list redraws (a sync tick or a verification changes nothing the list shows, and a redraw would close the open account details).
-    unwatch = e.onChange(() => { const now = JSON.stringify(e.rooms()); if (now !== shown && document.querySelector('[data-msg-merged]')) h.redraw() })
+    unwatch = e.onChange(() => {
+      if (!chatOn() || !e.synced()) return
+      if (orderOf(e) !== shown) { redrawList(); return }
+      cache = fromEngine(e)
+      for (const t of cache) patchThreadRow(document, 'matrix', t)
+    })
   }
+  /** c31: the host changed in the background (a start finished, another tab let go, the server ended the session). */
+  host.onChange(() => {
+    if (host.note() === 'signed-out') localStorage.removeItem(SESSION_KEY) // m6: the session is gone locally
+    const e = host.engine()
+    if (e) watch(e)
+    redrawList()
+  })
+  if (!loadSession()) void host.reset() // M4: no session, so no crypto database may linger on this device
 
   /** c30 matrix-verify: state line, one field for the recovery key, one button. The key is read from the field for the one call and the field is cleared after it (H5); it is never stored. */
   const verifyBlock = (engine: MatrixEngine): HTMLElement => {
     const state = el('p', { class: 'meta verify-state', 'data-matrix-verify-state': '' })
     const result = el('p', { class: 'meta verify-result', role: 'status', 'data-matrix-verify-result': '' })
-    const field = el('input', { class: 'field verify-key', type: 'text', 'aria-label': T.verifyKey, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', autocorrect: 'off', 'data-lpignore': 'true', 'data-1p-ignore': '', 'data-form-type': 'other', name: 'tw-matrix-recovery', 'data-matrix-verify-key': '' }) as HTMLInputElement
+    // m10: masked (a Show toggle), no password-manager target (no name attribute either), cleared after every attempt and when the page is left.
+    const field = el('input', { class: 'field verify-key', type: 'password', 'aria-label': T.verifyKey, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', autocorrect: 'off', 'data-lpignore': 'true', 'data-1p-ignore': '', 'data-bwignore': '', 'data-form-type': 'other', 'data-matrix-verify-key': '' }) as HTMLInputElement
+    const show = el('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'data-matrix-verify-show': '', onclick: () => { const on = field.type === 'password'; field.type = on ? 'text' : 'password'; show.textContent = on ? T.verifyHide : T.verifyShow } }, [T.verifyShow])
+    const clear = (): void => { field.value = ''; if (!field.isConnected) { window.removeEventListener('pagehide', clear); document.removeEventListener('visibilitychange', onHide) } }
+    const onHide = (): void => { if (document.visibilityState === 'hidden') clear() }
+    window.addEventListener('pagehide', clear)
+    document.addEventListener('visibilitychange', onHide)
     const btn = el('button', { class: 'btn verify-btn', 'data-matrix-verify': '' }, [T.verifyBtn]) as HTMLButtonElement
     const refresh = (): void => { void engine.verifyState().then((v) => { state.textContent = v.deviceVerified ? T.verifyYes : T.verifyNo }, () => { state.textContent = '' }) }
     btn.addEventListener('click', () => {
@@ -79,12 +115,12 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
       const key = field.value
       if (!key.trim()) { result.textContent = T.verifyEmpty; return }
       btn.disabled = true; result.textContent = T.checking
-      void engine.verifyWithRecoveryKey(key).then((r) => {
-        result.replaceChildren(...(r.ok ? [T.verifyRestored(r.restored)] : r.reason === 'no-recovery' ? [T.verifyNoRecovery + ' ', el('a', { href: ELEMENT_X_LINK, target: '_blank', rel: 'noopener', 'data-matrix-element-x': '' }, [T.elementX])] : [r.reason === 'network' ? T.verifyNetwork : T.verifyBadKey]))
+      void engine.verifyWithRecoveryKey(key, (done, total) => { result.textContent = T.verifyProgress(done, total) }).then((r) => {
+        result.replaceChildren(...(r.ok ? [T.verifyRestored(r.restored)] : r.reason === 'no-recovery' ? [T.verifyNoRecovery + ' ', el('a', { href: ELEMENT_X_LINK, target: '_blank', rel: 'noopener', 'data-matrix-element-x': '' }, [T.elementX])] : [r.reason === 'network' ? T.verifyNetwork : r.reason === 'failed' ? T.verifyFailed : T.verifyBadKey]))
       }, () => { result.textContent = T.verifyNetwork }).finally(() => { field.value = ''; btn.disabled = false; refresh() })
     })
     refresh()
-    return el('div', { class: 'matrix-verify', 'data-matrix-verify-block': '' }, [state, el('p', {}, [T.verifyKey, ...info(T.verifyInfo, T.verifyInfoLabel, 'verify-info', 'verify-info-btn')]), field, btn, result])
+    return el('div', { class: 'matrix-verify', 'data-matrix-verify-block': '' }, [state, el('p', {}, [T.verifyKey, ...info(T.verifyInfo, T.verifyInfoLabel, 'verify-info', 'verify-info-btn')]), el('div', { class: 'row' }, [field, show]), btn, result])
   }
 
   /** c30 matrix-room-read: the decrypted timeline, oldest first, live; the scroll stays where the reader is. */
@@ -99,7 +135,7 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
       const ms = engine.timeline(id)
       const wasBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40
       const above = scroller.scrollHeight - scroller.scrollTop
-      list.replaceChildren(...(ms.length ? ms.map(line) : [el('p', { class: 'empty' }, [T.noText])]))
+      list.replaceChildren(...(ms.length ? ms.map(line) : [el('p', { class: 'empty' }, [engine.synced() ? T.noText : S.msgLoading])]))
       if (keep === 'bottom' || (keep === null && wasBottom)) scroller.scrollTop = scroller.scrollHeight
       else if (keep === 'place') scroller.scrollTop = scroller.scrollHeight - above
       void engine.verifyState().then((v) => { hint.hidden = v.deviceVerified || !ms.some((m) => m.kind === 'undecryptable') })
@@ -199,6 +235,17 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
     else openElementX(id)
   }
 
+  /** One plain line per state of the reader. failed: one "Try again" control (m7). signed-out: one control to sign in again (m6). loading: the first sync is still running (M1). */
+  const engineNotes = (signedIn: boolean): HTMLElement[] => {
+    const note = host.note()
+    const mark = (kind: string, text: string, ...more: (Node | null)[]): HTMLElement => el('p', { class: 'meta', 'data-matrix-engine-note': kind }, [text, ...more.filter((n): n is Node => n !== null)])
+    if (note === 'other-tab') return [mark('other-tab', T.noteOtherTab)]
+    if (note === 'failed') return [mark('failed', T.noteFailed + ' ', el('button', { class: 'link-btn', type: 'button', 'data-matrix-retry': '', onclick: () => { const cur = loadSession(); if (cur) void host.start(cur) } }, [T.retry]))]
+    if (note === 'signed-out') return [mark('signed-out', T.noteSignedOut + ' ', el('button', { class: 'link-btn', type: 'button', 'data-matrix-signin-again': '', onclick: setup }, [T.signInAgain]))]
+    const e = host.engine()
+    return signedIn && e && !e.synced() ? [mark('loading', T.noteLoading)] : []
+  }
+
   return {
     id: 'matrix',
     label: T.label,
@@ -207,14 +254,12 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
     threads: async () => {
       const s = loadSession()
       if (!s) return []
-      // c30 matrix-engine: with "read here" on the encrypted reader starts (lazy chunk); a refusal leaves one plain line (matrix_engine_host.ts) and the REST list below.
-      if (localStorage.getItem(READ_HERE_KEY) === '1' && !host.engine() && !host.note()) await host.start(s)
+      // c31 M1: Chat never waits for Matrix. With "read here" on the encrypted reader starts in the background (lazy chunk); the REST rows below show at once
+      // and give way to the engine's rooms when its first sync is in (the host's change redraws). A refusal leaves one plain line (matrix_engine_host.ts).
+      if (localStorage.getItem(READ_HERE_KEY) === '1' && !host.engine() && !host.note()) void host.start(s)
       const engine = host.engine()
-      if (engine) { // c30 matrix-rooms-live: the engine's rooms, as Element names them; the list follows the engine without a reload
-        watch(engine)
-        cache = engine.rooms().map((r) => { const peerId = r.dmUserId ? matchPeer(r.dmUserId, h.state().people) : undefined; return { id: r.id, title: r.title, lastAt: r.lastAt, unread: r.unread, ...(peerId ? { peerId } : {}), ...(r.network ? { network: networkLabel(r.network) } : {}) } }).sort((a, b) => b.lastAt - a.lastAt)
-        return cache
-      }
+      if (engine) watch(engine)
+      if (engine?.synced()) { cache = fromEngine(engine); return cache } // c30 matrix-rooms-live: the engine's rooms, as Element names them
       cache = parseSync(await client.sync(s), h.state().people)
       return cache
     },
@@ -222,6 +267,7 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
     setup,
     extra: () => {
       const s = loadSession()
+      if (!s && host.note() === 'signed-out') return engineNotes(false) // m6
       const readHere = el('input', { type: 'checkbox', 'data-matrix-read-here': '' }) as HTMLInputElement
       readHere.checked = localStorage.getItem(READ_HERE_KEY) === '1'
       readHere.addEventListener('change', () => { if (readHere.checked) localStorage.setItem(READ_HERE_KEY, '1'); else { localStorage.removeItem(READ_HERE_KEY); host.stop() } })
@@ -241,7 +287,7 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
             h.toast(T.signedOut); h.redraw()
           } }, [T.signOut]),
         ]),
-        ...(host.note() ? [el('p', { class: 'meta', 'data-matrix-engine-note': host.note() as string }, [host.note() === 'other-tab' ? T.noteOtherTab : T.noteFailed])] : []), // c30 matrix-engine
+        ...engineNotes(!!s), // c30 matrix-engine
       ]
     },
   }

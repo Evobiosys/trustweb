@@ -32,11 +32,16 @@ export interface VerifyState {
   backup: 'none' | 'available' | 'restored'
 }
 
-export type VerifyResult = { ok: true; restored: number } | { ok: false; reason: 'bad-key' | 'no-recovery' | 'network' }
+/** failed (c31 m5): the key was right but a later step did not work; never reported as a wrong key. */
+export type VerifyResult = { ok: true; restored: number } | { ok: false; reason: 'bad-key' | 'no-recovery' | 'network' | 'failed' }
 
 export interface MatrixEngine {
+  /** Resolves when crypto and the sync are started, NOT when the first sync is in (c31 M1: see synced()). */
   start(): Promise<void>
-  stop(): void
+  /** Idempotent. Aborts a start in flight; the crypto store is closed when it returns (or, for an aborted start, when start() settles). */
+  stop(): void | Promise<void>
+  /** True once the first sync is in; rooms() is complete only then. */
+  synced(): boolean
   rooms(): EngineRoom[]
   timeline(roomId: string): EngineMsg[]
   /** true while older messages remain. */
@@ -44,17 +49,17 @@ export interface MatrixEngine {
   /** Debounced (>= 250 ms). Returns the unsubscribe. */
   onChange(cb: () => void): () => void
   verifyState(): Promise<VerifyState>
-  /** The key lives in memory for this one call only (H5). */
-  verifyWithRecoveryKey(key: string): Promise<VerifyResult>
+  /** The key lives in memory for this one call only (H5). `onProgress(done, total)` reports the restore of a large key backup. */
+  verifyWithRecoveryKey(key: string, onProgress?: (done: number, total: number) => void): Promise<VerifyResult>
   send(roomId: string, text: string): Promise<void>
-  /** Server logout, then the crypto store, the key wrapper and the sync data are gone from this device. */
+  /** This device's stores are cleared first, then the server is told (best effort). */
   signOut(): Promise<void>
 }
 
 /** What the engine needs of a stored session (matrix.ts MatrixSession, restated so this file imports nothing). */
 export interface EngineSession { hs: string; token: string; userId: string; deviceId?: string }
 
-/** The one export of the lazy chunk (matrix_engine.ts). `saveDeviceId` is called when an older session had no device id and whoami supplied it. */
+/** The one export of the lazy chunk (matrix_engine.ts). `saveDeviceId` is called when an older session had no device id and whoami supplied it; `onSignedOut` once when the server ends the session (c31 m6). */
 export interface EngineModule {
-  createEngine(session: EngineSession, saveDeviceId: (id: string) => void): MatrixEngine
+  createEngine(session: EngineSession, saveDeviceId: (id: string) => void, onSignedOut: () => void): MatrixEngine
 }

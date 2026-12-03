@@ -62,24 +62,21 @@ const watch = (page, wasm) => {
 }
 const record = { v: 1, me: { id: 'me1', displayName: 'Ada Example' }, peers: [], log: [], inventory: [], people: [] }
 const sel = (n) => `[data-${n}]`
-/** Chat > source pill > Matrix, tolerant of a slow screen: wait for each control, open the menu again if the first tap hit a stale screen. */
-const openMatrix = async (pg) => {
-  await pg.locator('[data-go="chat"]').first().click()
-  for (let i = 0; i < 3; i++) {
+/** Chat > source pill > Matrix, tolerant of a slow screen: the list redraws while the reader loads (REST rows -> engine rows) and a redraw closes an open menu, so tap the option inside the retry loop. */
+const pickMatrix = async (pg) => {
+  for (let i = 0; i < 6; i++) {
     await pg.locator(sel('chat-source-pill')).waitFor({ timeout: 30000 * T })
     await pg.locator(sel('chat-source-pill')).click()
-    if (await pg.locator('[data-chat-source-open="matrix"]').waitFor({ timeout: 8000 * T }).then(() => true, () => false)) break
+    if (await pg.locator('[data-chat-source-open="matrix"]').click({ timeout: 8000 * T }).then(() => true, () => false)) return
   }
-  await pg.locator('[data-chat-source-open="matrix"]').click()
+  throw new Error('the Matrix option of the source menu never stayed open')
+}
+const openMatrix = async (pg) => {
+  await pg.locator('[data-go="chat"]').first().click()
+  await pickMatrix(pg)
 }
 /** The pill menu is already reachable (no Chat tap needed): pick Matrix. */
-const openChatMatrixOnly = async (pg) => {
-  for (let i = 0; i < 3; i++) {
-    await pg.locator(sel('chat-source-pill')).click()
-    if (await pg.locator('[data-chat-source-open="matrix"]').waitFor({ timeout: 8000 * T }).then(() => true, () => false)) break
-  }
-  await pg.locator('[data-chat-source-open="matrix"]').click()
-}
+const openChatMatrixOnly = pickMatrix
 /** The app's boot sometimes stalls on its "Loading..." splash while the machine is busy: one reload, then go on. */
 const ready = async (page) => {
   await page.addStyleTag({ content: '.twf, .twf-ok { display: none !important }' }).catch(() => undefined)
@@ -238,6 +235,8 @@ try {
     await p2.reload(); await ready(p2)
     await openMatrix(p2)
     await p2.getByText('Book club').first().waitFor({ timeout: 90000 * T })
+    // c31 M1: the list no longer waits for the reader, so the device's key upload is polled for
+    for (let i = 0; i < 60 && !(await deviceHasKeys(login.body.device_id)); i++) await sleep(1000)
     const kept = await p2.evaluate(() => JSON.parse(localStorage.getItem('trustweb.matrix.session')).deviceId)
     const after = await devicesOf()
     check(`A6 existing session (${keepDeviceId ? 'with' : 'without'} device id): the same device uploaded its keys and the encrypted room lists`, await deviceHasKeys(login.body.device_id))
@@ -245,6 +244,96 @@ try {
     await c2.close()
     await cp.fetchJsonUrl(`${HS}/_matrix/client/v3/logout`, { method: 'POST', headers: { Authorization: `Bearer ${login.body.access_token}`, 'Content-Type': 'application/json' }, body: '{}' })
   }
+
+  // ---- c31 helpers: a fresh REST-login session of Ada (a new device each time), opened in its own browser context
+  const freshSession = async () => {
+    const login = await cp.fetchJsonUrl(`${HS}/_matrix/client/v3/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'm.login.password', identifier: { type: 'm.id.user', user: adaName }, password: adaPw, initial_device_display_name: 'TrustWeb' }) })
+    return { hs: HS, token: login.body.access_token, userId: login.body.user_id, deviceId: login.body.device_id }
+  }
+  const dropSession = (ses) => cp.fetchJsonUrl(`${HS}/_matrix/client/v3/logout`, { method: 'POST', headers: { Authorization: `Bearer ${ses.token}`, 'Content-Type': 'application/json' }, body: '{}' })
+  const openCtx = async (ses) => {
+    const c = await browser.newContext({ viewport: { width: 360, height: 780 }, isMobile: true, hasTouch: true })
+    c.setDefaultTimeout(30000 * T)
+    const p = await c.newPage()
+    const wasm = []
+    watch(p, wasm)
+    await p.goto(URL); await p.waitForTimeout(1500)
+    await p.evaluate(([rec, s]) => { localStorage.setItem('trustweb.v1.me', JSON.stringify(rec)); localStorage.setItem('trustweb.matrix.session', JSON.stringify(s)); localStorage.setItem('trustweb.matrix.read-here', '1') }, [record, ses])
+    await p.reload(); await ready(p)
+    return { c, p, wasm }
+  }
+  const lockHeld = (pg) => pg.waitForFunction(async () => (await navigator.locks.query()).held.some((l) => l.name === 'trustweb.matrix.engine'), null, { timeout: 90000 * T })
+
+  // ---- M1: Chat never waits for the reader's first sync: the REST rows show at once, one quiet line says Matrix still loads, the engine rows replace them
+  {
+    const ses = await freshSession()
+    const { c, p } = await openCtx(ses)
+    const held = []
+    let hold = true
+    await p.route('**/_matrix/client/v3/sync**', async (route) => { // the reader's sync (a filter id), not the list's own REST call (an inline JSON filter)
+      if (hold && !/filter=(%7B|\{)/.test(route.request().url())) await new Promise((ok) => held.push(ok))
+      await route.continue().catch(() => undefined)
+    })
+    await openMatrix(p)
+    await p.getByText('Book club').first().waitFor({ timeout: 90000 * T })
+    await p.locator('[data-matrix-engine-note="loading"]').waitFor({ timeout: 90000 * T })
+    check('M1 the list shows while the reader\'s first sync is still held back', (await p.getByText('Book club').count()) >= 1)
+    check('M1 one quiet line says Matrix is still loading the chats', (await p.locator('[data-matrix-engine-note="loading"]').textContent()).includes('still loading'))
+    hold = false; held.forEach((ok) => ok())
+    await p.locator('[data-matrix-engine-note="loading"]').waitFor({ state: 'detached', timeout: 90000 * T })
+    check('M1 after the first sync the line is gone and the list stays', (await p.getByText('Book club').count()) >= 1)
+    await c.close(); await dropSession(ses)
+  }
+
+  // ---- M3/M4: signing out while the reader is still starting leaves no crypto database behind
+  {
+    const ses = await freshSession()
+    const { c, p } = await openCtx(ses)
+    let release
+    const gate = new Promise((ok) => { release = ok })
+    await p.route('**/*.wasm', async (route) => { await gate; await route.continue().catch(() => undefined) })
+    const seen = p.waitForRequest((r) => /\.wasm(\?|$)/.test(r.url()), { timeout: 90000 * T })
+    await openMatrix(p)
+    await seen
+    await p.locator(`${sel('matrix-account')} summary`).click()
+    await p.locator(sel('matrix-logout')).click()
+    release()
+    await p.waitForTimeout(6000)
+    const rest = await p.evaluate(async () => ({
+      dbs: ((await indexedDB.databases?.()) ?? []).map((d) => d.name).filter((n) => n?.startsWith('trustweb.matrix')),
+      session: localStorage.getItem('trustweb.matrix.session'),
+      owner: localStorage.getItem('trustweb.matrix.crypto-owner'),
+    }))
+    check('M3/M4 sign-out mid-start: no trustweb.matrix IndexedDB database appears afterwards', rest.dbs.length === 0)
+    check('M3/M4 sign-out mid-start: session and owner mark are gone', rest.session === null && rest.owner === null)
+    check('M3/M4 sign-out mid-start: the device left the server', !(await devicesOf()).includes(ses.deviceId))
+    await c.close()
+  }
+
+  // ---- m7: the second tab takes over by itself when the first one closes
+  {
+    const ses = await freshSession()
+    const { c, p: pa } = await openCtx(ses)
+    await openMatrix(pa)
+    await lockHeld(pa)
+    const pb = await c.newPage()
+    const wasmB = []
+    watch(pb, wasmB)
+    await pb.goto(URL); await ready(pb)
+    await openMatrix(pb)
+    await pb.locator('[data-matrix-engine-note="other-tab"]').waitFor({ timeout: 60000 * T })
+    check('m7 second tab shows the note while the first holds the reader', wasmB.length === 0)
+    await pa.close()
+    await pb.locator('[data-matrix-engine-note="other-tab"]').waitFor({ state: 'detached', timeout: 90000 * T })
+    await lockHeld(pb)
+    check('m7 the second tab took over after the first closed (reader loaded, note gone)', wasmB.length > 0)
+    await pb.getByText('Book club').first().waitFor({ timeout: 90000 * T })
+    check('m7 the list still shows after the takeover', true)
+    await c.close(); await dropSession(ses)
+  }
+
+  // ---- m1: no room id or user id reached the console
+  check('m1 no room id or user id in the console', !leaks.join('\n').includes(roomId) && !leaks.join('\n').includes(ada.userId))
 
   // ---- H1/H5/H6: nothing sensitive in the console
   const text = leaks.join('\n')

@@ -11,7 +11,7 @@ const session = { hs: 'https://hs.example.test', token: 'tok-invented', userId: 
 
 const stubHost = (over = {}) => {
   const calls = []
-  return { calls, start: async () => { calls.push('start') }, stop: () => { calls.push('stop') }, engine: () => null, note: () => null, signOut: async (s) => { calls.push(['signOut', s.userId]) }, ...over }
+  return { calls, start: async () => { calls.push('start') }, stop: () => { calls.push('stop') }, engine: () => null, note: () => null, onChange: () => () => {}, reset: async () => { calls.push('reset') }, signOut: async (s) => { calls.push(['signOut', s.userId]) }, ...over }
 }
 const mkHooks = () => {
   const pages = []
@@ -34,9 +34,9 @@ describe('engine start', () => {
   it('does not start without "read here" or without a session', async () => {
     vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({}) }))
     localStorage.setItem(SESSION_KEY, JSON.stringify(session))
-    const a = mk(stubHost()); await a.src.threads(); expect(a.host.calls).toEqual([])
+    const a = mk(stubHost()); await a.src.threads(); expect(a.host.calls).not.toContain('start')
     localStorage.clear(); localStorage.setItem(READ_HERE_KEY, '1')
-    const b = mk(stubHost()); await b.src.threads(); expect(b.host.calls).toEqual([])
+    const b = mk(stubHost()); await b.src.threads(); expect(b.host.calls).not.toContain('start')
   })
 })
 
@@ -142,7 +142,7 @@ import { chatView } from '../../src/messenger_combined_view.ts'
 const room = (id, title, lastAt, extra = {}) => ({ id, title, lastAt, unread: 0, encrypted: true, ...extra })
 const engineStub = (rooms) => {
   let cb = null
-  return { rooms: () => rooms, onChange: (f) => { cb = f; return () => { cb = null } }, fire: () => cb?.(), get listening() { return cb !== null } }
+  return { synced: () => true, rooms: () => rooms, onChange: (f) => { cb = f; return () => { cb = null } }, fire: () => cb?.(), get listening() { return cb !== null } }
 }
 const withEngine = (rooms, hostOver = {}) => {
   localStorage.setItem(SESSION_KEY, JSON.stringify(session)); localStorage.setItem(READ_HERE_KEY, '1')
@@ -167,11 +167,25 @@ describe('thread list from the engine', () => {
     expect(t[1].network).toBe('Signal')
     expect(t[2]).not.toHaveProperty('network')
   })
-  it('waits for the engine to come up before listing (start is awaited)', async () => {
-    const order = []
-    const { src } = withEngine([room('!a:example.test', 'One', 1)], { start: async () => { order.push('start') } })
-    await src.threads(); order.push('listed')
-    expect(order).toEqual(['start', 'listed'])
+  it('M1: the list never waits for the engine: the REST rows come at once while the engine starts in the background', async () => {
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({ rooms: { join: { '!r:example.test': { state: { events: [{ type: 'm.room.name', content: { name: 'Via REST' } }] } } } } }) }))
+    let release
+    const started = []
+    const { src, engine } = withEngine([room('!a:example.test', 'One', 1)], { start: () => new Promise((r) => { started.push(1); release = r }) })
+    engine.synced = () => false
+    const t = await src.threads() // resolves although start() is still pending
+    expect(t.map((x) => x.title)).toEqual(['Via REST'])
+    expect(started).toHaveLength(1)
+    release()
+  })
+  it('M1: the engine rows replace the REST rows only once the first sync is in', async () => {
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({ rooms: { join: { '!r:example.test': { state: { events: [{ type: 'm.room.name', content: { name: 'Via REST' } }] } } } } }) }))
+    const { src, engine } = withEngine([room('!a:example.test', 'One', 1)])
+    let synced = false
+    engine.synced = () => synced
+    expect((await src.threads()).map((x) => x.title)).toEqual(['Via REST'])
+    synced = true
+    expect((await src.threads()).map((x) => x.title)).toEqual(['One'])
   })
   it('a refused engine falls back to the REST list and keeps the note', async () => {
     vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({ rooms: { join: { '!r:example.test': { state: { events: [{ type: 'm.room.name', content: { name: 'Via REST' } }] } } } } }) }))
@@ -181,21 +195,77 @@ describe('thread list from the engine', () => {
   })
 })
 
-describe('engine changes', () => {
-  it('redraw the Chat list, but only while a merged list is on screen', async () => {
-    const { src, engine, h } = withEngine([room('!a:example.test', 'One', 1)])
-    let redraws = 0
-    h.redraw = () => { redraws++ }
-    await src.threads()
-    expect(engine.listening).toBe(true)
-    const box = document.createElement('div'); box.setAttribute('data-msg-merged', ''); document.body.append(box)
-    engine.fire(); expect(redraws).toBe(0) // a tick with the same rooms changes nothing the list shows
-    engine.rooms = () => [room('!a:example.test', 'One', 2)]
+describe('engine changes (M6: in place, throttled)', () => {
+  const ids = (box) => Array.from(box.querySelectorAll('.src-row')).map((r) => r.getAttribute('data-msg-thread'))
+  const onScreen = async (rooms, { synced = true } = {}) => {
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({ rooms: { join: { '!rest:example.test': { state: { events: [{ type: 'm.room.name', content: { name: 'Via REST' } }] } } } } }) }))
+    const w = withEngine(rooms)
+    const state = { synced }
+    w.engine.synced = () => state.synced
+    w.state = state
+    localStorage.setItem('trustweb.ui.chatSources', JSON.stringify(['trustweb', 'matrix']))
+    const redraws = { n: 0 }
+    w.h.redraw = () => { redraws.n++; void w.src.threads() } // the real redraw asks the list again
+    const v = chatView({ sources: [w.src], trustweb: () => [], openTrustweb: () => {}, dndSince: () => undefined, redraw: () => {} })
+    document.body.append(v.body)
+    await flush(); await flush()
+    return { ...w, redraws, box: v.body }
+  }
+  afterEach(() => { document.body.replaceChildren(); vi.useRealTimers() })
+  it('a new message in a room that stays in place patches that row only: no redraw', async () => {
+    const { engine, redraws, box } = await onScreen([room('!a:example.test', 'One', 300), room('!b:example.test', 'Two', 200)])
+    const rowA = box.querySelector('[data-msg-thread="!a:example.test"]')
+    engine.rooms = () => [room('!a:example.test', 'One renamed', 400, { unread: 3 }), room('!b:example.test', 'Two', 200)]
+    engine.fire()
+    expect(redraws.n).toBe(0)
+    expect(box.querySelector('[data-msg-thread="!a:example.test"]')).toBe(rowA) // the same node, updated
+    expect(rowA.querySelector('.who b').textContent).toBe('One renamed')
+    expect(rowA.querySelector('.dot')).not.toBeNull()
+  })
+  it('a read room drops its unread dot in place', async () => {
+    const { engine, redraws, box } = await onScreen([room('!a:example.test', 'One', 300, { unread: 2 })])
+    expect(box.querySelector('.dot')).not.toBeNull()
+    engine.rooms = () => [room('!a:example.test', 'One', 300, { unread: 0 })]
+    engine.fire()
+    expect(redraws.n).toBe(0)
+    expect(box.querySelector('.dot')).toBeNull()
+  })
+  it('a changed set or order redraws, at most once a second', async () => {
+    const { engine, redraws } = await onScreen([room('!a:example.test', 'One', 300), room('!b:example.test', 'Two', 200)])
+    vi.useFakeTimers()
+    engine.rooms = () => [room('!a:example.test', 'One', 300), room('!b:example.test', 'Two', 400)] // order changed
+    engine.fire(); expect(redraws.n).toBe(1)
+    engine.rooms = () => [room('!a:example.test', 'One', 500), room('!b:example.test', 'Two', 400)]
+    engine.fire(); engine.fire(); expect(redraws.n).toBe(1) // the second change inside a second waits
+    vi.advanceTimersByTime(999); expect(redraws.n).toBe(1)
+    vi.advanceTimersByTime(2); expect(redraws.n).toBe(2)
+    engine.rooms = () => [room('!a:example.test', 'One', 500), room('!b:example.test', 'Two', 400), room('!c:example.test', 'New', 1)] // a new room
+    engine.fire(); expect(redraws.n).toBe(2)
+    vi.advanceTimersByTime(1001); expect(redraws.n).toBe(3)
+  })
+  it('an open "Matrix account" or source menu is never snapped shut: the redraw waits until it is closed', async () => {
+    const { engine, redraws, box, state } = await onScreen([room('!a:example.test', 'One', 1)], { synced: false })
+    const details = document.createElement('details'); details.setAttribute('data-matrix-account', ''); details.open = true; box.append(details)
+    vi.useFakeTimers()
+    state.synced = true
+    engine.fire()
+    expect(redraws.n).toBe(0)
+    vi.advanceTimersByTime(3000); expect(redraws.n).toBe(0) // still open: still waiting
+    details.open = false
+    vi.advanceTimersByTime(1100); expect(redraws.n).toBe(1)
+    const pill = document.createElement('button'); pill.setAttribute('data-chat-source-pill', ''); pill.setAttribute('aria-expanded', 'true'); document.body.append(pill)
+    engine.rooms = () => [room('!a:example.test', 'One', 1), room('!b:example.test', 'Two', 2)]
+    vi.advanceTimersByTime(1100); engine.fire()
+    expect(redraws.n).toBe(1)
+    pill.setAttribute('aria-expanded', 'false')
+    vi.advanceTimersByTime(1100); expect(redraws.n).toBe(2)
+  })
+  it('no merged list on screen: nothing redraws', async () => {
+    const { engine, redraws, box } = await onScreen([room('!a:example.test', 'One', 1)])
     box.remove()
-    engine.fire(); expect(redraws).toBe(0) // changed rooms, but no merged list on screen
-    document.body.append(box)
-    engine.fire(); expect(redraws).toBe(1)
-    box.remove()
+    engine.rooms = () => [room('!a:example.test', 'One', 1), room('!b:example.test', 'Two', 2)]
+    engine.fire()
+    expect(redraws.n).toBe(0)
   })
   it('subscribe once however often the list is asked for', async () => {
     const { src, engine } = withEngine([room('!a:example.test', 'One', 1)])
@@ -204,6 +274,15 @@ describe('engine changes', () => {
     engine.onChange = (f) => { subs++; return orig(f) }
     await src.threads(); await src.threads(); await src.threads()
     expect(subs).toBe(1)
+  })
+  it('the first sync arriving redraws once (the REST rows give way to the engine rows); ticks before it change nothing', async () => {
+    const { engine, redraws, box, state } = await onScreen([room('!a:example.test', 'One', 1)], { synced: false })
+    expect(ids(box)).toEqual(['!rest:example.test'])
+    engine.fire(); engine.fire()
+    expect(redraws.n).toBe(0)
+    state.synced = true
+    engine.fire()
+    expect(redraws.n).toBe(1)
   })
 })
 
@@ -226,6 +305,7 @@ const roomEngine = (initial, over = {}) => {
   let cb = null
   let list = initial
   const e = {
+    synced: () => true,
     rooms: () => [room('!r:example.test', 'Book club', 5, { encrypted: true })],
     timeline: () => list,
     set: (l) => { list = l },
@@ -341,7 +421,7 @@ const KEY = 'EsTc 1Fgh Jk2m NpQr StUv WxYz 3456 789A BCDE FGHJ'
 const verifyEngine = (over = {}) => {
   let state = { crossSigningOnAccount: true, deviceVerified: false, backup: 'available' }
   return {
-    rooms: () => [], timeline: () => [], onChange: () => () => {}, verifyState: async () => state,
+    synced: () => true, rooms: () => [], timeline: () => [], onChange: () => () => {}, verifyState: async () => state,
     verifyWithRecoveryKey: vi.fn(async () => { state = { ...state, deviceVerified: true, backup: 'restored' }; return { ok: true, restored: 42 } }),
     ...over,
   }
@@ -374,14 +454,28 @@ describe('verify this device', () => {
     expect(f.getAttribute('autocapitalize')).toBe('none')
     expect(f.getAttribute('autocorrect')).toBe('off')
     expect(f.getAttribute('data-lpignore')).toBe('true')
-    expect(f.type).toBe('text')
+    expect(f.hasAttribute('data-1p-ignore')).toBe(true)
+    expect(f.hasAttribute('data-bwignore')).toBe(true)
+    expect(f.hasAttribute('name')).toBe(false)
+  })
+  it('m10: the key is masked, with a Show toggle; it is cleared when the page is left', async () => {
+    const { root } = await details(verifyEngine())
+    const f = q(root, 'verify-key')
+    expect(f.type).toBe('password')
+    const toggle = root.querySelector('[data-matrix-verify-show]')
+    expect(toggle.textContent).toBe(S.matrix.verifyShow)
+    toggle.click(); expect(f.type).toBe('text'); expect(toggle.textContent).toBe(S.matrix.verifyHide)
+    toggle.click(); expect(f.type).toBe('password')
+    f.value = KEY
+    window.dispatchEvent(new Event('pagehide'))
+    expect(f.value).toBe('')
   })
   it('a good key verifies, shows the count, clears the field, and is stored nowhere', async () => {
     const e = verifyEngine()
     const { root } = await details(e)
     type(root, KEY)
     q(root, 'verify-btn').click(); await flush(); await flush()
-    expect(e.verifyWithRecoveryKey).toHaveBeenCalledWith(KEY)
+    expect(e.verifyWithRecoveryKey).toHaveBeenCalledWith(KEY, expect.any(Function))
     expect(q(root, 'verify-key').value).toBe('')
     expect(q(root, 'verify-state').textContent).toBe(S.matrix.verifyYes)
     expect(q(root, 'verify-result').textContent).toBe(S.matrix.verifyRestored(42))
@@ -404,6 +498,34 @@ describe('verify this device', () => {
     q(root, 'verify-btn').click(); await flush(); await flush()
     expect(q(root, 'verify-result').textContent).toContain(S.matrix.verifyNoRecovery)
     expect(q(root, 'verify-result').querySelector('a')?.getAttribute('href')).toMatch(/^https:\/\/element\.io\//)
+  })
+  it('m5: a later step failing is its own plain line, never "wrong key"', async () => {
+    const { root } = await details(verifyEngine({ verifyWithRecoveryKey: vi.fn(async () => ({ ok: false, reason: 'failed' })) }))
+    type(root, KEY)
+    q(root, 'verify-btn').click(); await flush(); await flush()
+    expect(q(root, 'verify-result').textContent).toBe(S.matrix.verifyFailed)
+    expect(S.matrix.verifyFailed).not.toBe(S.matrix.verifyBadKey)
+  })
+  it('m11: a large backup shows its progress count while it restores', async () => {
+    let report, release
+    const e = verifyEngine({ verifyWithRecoveryKey: vi.fn((_k, onProgress) => new Promise((r) => { report = onProgress; release = r })) })
+    const { root } = await details(e)
+    type(root, KEY)
+    q(root, 'verify-btn').click(); await flush()
+    report(120, 560)
+    expect(q(root, 'verify-result').textContent).toBe(S.matrix.verifyProgress(120, 560))
+    expect(S.matrix.verifyProgress(120, 560)).toContain('120')
+    release({ ok: true, restored: 560 }); await flush(); await flush()
+    expect(q(root, 'verify-result').textContent).toBe(S.matrix.verifyRestored(560))
+  })
+  it('m13: the no-recovery link says what it opens (a download page)', async () => {
+    const { root } = await details(verifyEngine({ verifyWithRecoveryKey: vi.fn(async () => ({ ok: false, reason: 'no-recovery' })) }))
+    type(root, KEY)
+    q(root, 'verify-btn').click(); await flush(); await flush()
+    const a = q(root, 'verify-result').querySelector('a')
+    expect(a.getAttribute('href')).toMatch(/element\.io\/download/)
+    expect(a.textContent).toMatch(/download/i)
+    expect(a.textContent).not.toMatch(/^open/i)
   })
   it('no connection: its own plain error', async () => {
     const { root } = await details(verifyEngine({ verifyWithRecoveryKey: vi.fn(async () => ({ ok: false, reason: 'network' })) }))
@@ -480,5 +602,81 @@ describe('verify as the last setup step', () => {
     const { root, back } = await drive(stubHost({ note: () => 'failed' }))
     expect(q(root, 'verify-key')).toBeNull()
     expect(back).toHaveBeenCalled()
+  })
+})
+
+
+/* c31 matrix-review-fixes */
+describe('c31 notes: loading, other tab, failed, signed out', () => {
+  const noteOf = (src, kind) => src.extra().find((n) => n.getAttribute?.('data-matrix-engine-note') === kind)
+  it('M1: while the first sync runs one quiet line says so; it is gone once synced', () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    let synced = false
+    const engine = { synced: () => synced, rooms: () => [], timeline: () => [], onChange: () => () => {}, verifyState: async () => ({ crossSigningOnAccount: true, deviceVerified: false, backup: 'none' }) }
+    const { src } = mk(stubHost({ engine: () => engine }))
+    expect(noteOf(src, 'loading')?.textContent).toBe(S.matrix.noteLoading)
+    synced = true
+    expect(noteOf(src, 'loading')).toBeUndefined()
+  })
+  it('m7: a failed reader offers one "Try again" control that starts it again', async () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session)); localStorage.setItem(READ_HERE_KEY, '1')
+    const { src, host } = mk(stubHost({ note: () => 'failed' }))
+    const note = noteOf(src, 'failed')
+    const retry = note.querySelector('[data-matrix-retry]')
+    expect(retry.textContent).toBe(S.matrix.retry)
+    retry.click(); await flush()
+    expect(host.calls).toContain('start')
+  })
+  it('m7: the other-tab note needs no control (this tab takes over by itself)', () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    const { src } = mk(stubHost({ note: () => 'other-tab' }))
+    expect(noteOf(src, 'other-tab').querySelector('[data-matrix-retry]')).toBeNull()
+  })
+  it('m6: the server ending the session clears it locally, says so in one line and offers to sign in again', async () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session)); localStorage.setItem(READ_HERE_KEY, '1')
+    let note = null, cb = null
+    const k = mkHooks()
+    const host = stubHost({ note: () => note, onChange: (f) => { cb = f; return () => {} } })
+    const src = matrixMessenger(k.h, host)
+    note = 'signed-out'; cb()
+    expect(localStorage.getItem(SESSION_KEY)).toBeNull()
+    expect(src.status()).toBe('needs-setup')
+    const line = noteOf(src, 'signed-out')
+    expect(line.textContent).toContain(S.matrix.noteSignedOut)
+    expect(S.matrix.noteSignedOut).toBe('Signed out by the server. Sign in again.')
+    line.querySelector('[data-matrix-signin-again]').click()
+    expect(k.pages.at(-1).mark).toBe('matrix-setup')
+  })
+  it('a host change redraws Chat only while the merged list is on screen', () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    let cb = null
+    const k = mkHooks(); let n = 0; k.h.redraw = () => { n++ }
+    matrixMessenger(k.h, stubHost({ onChange: (f) => { cb = f; return () => {} } }))
+    cb(); expect(n).toBe(0)
+    const box = document.createElement('div'); box.setAttribute('data-msg-merged', ''); document.body.append(box)
+    cb(); expect(n).toBe(1)
+    box.remove()
+  })
+})
+
+describe('c31 M4/M5: boot cleanup', () => {
+  it('no stored session at start: whatever crypto is left on this device is wiped', () => {
+    const { host } = mk(stubHost())
+    expect(host.calls).toContain('reset')
+  })
+  it('a stored session: nothing is wiped at start', () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    const { host } = mk(stubHost())
+    expect(host.calls).not.toContain('reset')
+  })
+})
+
+describe('c31 M3: read-here off', () => {
+  it('threads() does not start an engine while read here is off', async () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({}) }))
+    const { host, src } = mk(stubHost())
+    await src.threads()
+    expect(host.calls).not.toContain('start')
   })
 })

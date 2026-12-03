@@ -2479,3 +2479,7 @@ body[data-tw-event-mode] .tabs{background:color-mix(in srgb, var(--event-mode-co
 .msg-line.mine{text-align:right; border-right:3px solid var(--ink-soft); padding-right:8px}
 .msg-line.failed{text-decoration:underline wavy}
 .earlier-btn{margin:6px 0}
+/* c31 matrix-review-fixes: text controls in the Matrix notes are underlined; the key field and its Show toggle sit on one row */
+[data-matrix-retry],[data-matrix-signin-again]{background:none; border:0; padding:0; color:inherit; font:inherit; text-decoration:underline; cursor:pointer}
+.matrix-verify .row{display:flex; gap:var(--s-1,4px); align-items:center}
+.matrix-verify .row .field{flex:1; min-width:0}

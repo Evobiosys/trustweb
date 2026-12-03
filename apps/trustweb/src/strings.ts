@@ -1688,10 +1688,10 @@ export const S = {
     signInSso: 'Sign in on the server\u2019s page',
     signInFailed: 'Sign in did not work. Check the name and password.',
     unsupported: 'This server uses a login TrustWeb can\u2019t do yet; open Element X.',
-    elementX: 'Open Element X',
+    elementX: 'Download Element X', // c31 m13: the link opens the download page
     notNow: 'Not now',
     privacyInfo: 'About privacy',
-    privacy: 'Your sign-in key is kept on this device only. It is never part of your synced record and goes nowhere but your Matrix server. Your password is never stored. TrustWeb only reads: it lists your rooms and shows text. Encrypted rooms are opened on this device, with keys that stay on this device. It cannot send; Element X stays the place to write.', // c30 matrix-room-read
+    privacy: 'Your sign-in key is kept on this device only. It is never part of your synced record and goes nowhere but your Matrix server. Your password is never stored. TrustWeb only reads: it lists your rooms and shows text. Encrypted rooms are opened on this device: the keys that open them are kept here, encrypted. Your device\u2019s public keys and signatures go to your server. With key backup on, your room keys are also kept on your homeserver, encrypted. It cannot send; Element X stays the place to write.', // c31 m3
     signedIn: (id: string) => `Signed in as ${id}.`,
     signOut: 'Sign out',
     signedOut: 'Signed out of Matrix on this device.',
@@ -1722,13 +1722,22 @@ export const S = {
     verifyNo: 'This device is not verified yet.',
     verifyKey: 'Recovery key',
     verifyInfoLabel: 'About the recovery key',
-    verifyInfo: 'The recovery key is the long code Element showed you when you set up recovery (spaces do not matter). It lets this device prove it is yours, so your bridges share the keys for older messages with it. TrustWeb uses it once, right now, and never stores it: it is not saved on this device, not synced and not sent anywhere but your own server.',
+    verifyInfo: 'The recovery key is the long code Element showed you when you set up recovery (spaces do not matter). It lets this device prove it is yours, so your bridges share the keys for older messages with it. TrustWeb uses it on this device, once, right now, to unlock the keys your server stores encrypted for you. It never stores the key and never sends it anywhere: it is not saved on this device and not synced.', // c31 m2
     verifyBtn: 'Verify this device',
     verifyEmpty: 'Type or paste your recovery key first.',
     verifyBadKey: 'That recovery key did not match. Check it and try again.',
     verifyNoRecovery: 'This account has no recovery set up yet. Set up recovery in Element first.',
     verifyNetwork: 'No connection to your Matrix server right now. Try again.',
     verifyRestored: (n: number) => (n === 1 ? 'Verified. 1 message key restored.' : `Verified. ${n} message keys restored.`),
+    /* c31 matrix-review-fixes */
+    noteLoading: 'Matrix is still loading your chats.',
+    noteSignedOut: 'Signed out by the server. Sign in again.',
+    signInAgain: 'Sign in',
+    retry: 'Try again',
+    verifyFailed: 'Your recovery key was right, but verifying did not finish. Try again in a moment.',
+    verifyProgress: (done: number, total: number) => `Restoring message keys: ${done} of ${total}\u2026`,
+    verifyShow: 'Show',
+    verifyHide: 'Hide',
   },
   // Wave 27 (msg-geb): Geb through a bridge on the user's own computer (src/ext/geb).
   whatsapp: {

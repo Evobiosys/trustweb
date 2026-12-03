@@ -113,6 +113,23 @@ function row(t: TaggedThread, label: string, col: number, open: () => void, only
   ])
 }
 
+/** c31 matrix-review-fixes (M6): a source reports a change that moves no row (a new message in a room that stays where it is): update that row in place (title, age, unread dot). */
+export function patchThreadRow(root: ParentNode, source: string, t: ThreadSummary): void {
+  for (const r of root.querySelectorAll('[data-msg-thread]')) {
+    if (r.getAttribute('data-msg-thread') !== t.id || r.getAttribute('data-chat-src') !== source) continue
+    const title = r.querySelector('.who b')
+    if (title && title.textContent !== t.title) title.textContent = t.title
+    const only = r.querySelector('[data-chat-only]')
+    const age = t.lastAt ? ageLabel(t.lastAt, Date.now()) : ''
+    const when = r.querySelector('.when')
+    if (when) { if (when.textContent !== age) when.textContent = age } else if (age) r.insertBefore(el('span', { class: 'when' }, [age]), r.querySelector('.dot') ?? only)
+    const dot = r.querySelector('.dot')
+    if (t.unread <= 0) dot?.remove()
+    else if (dot) dot.setAttribute('aria-label', S.chatTabUnread(t.unread))
+    else r.insertBefore(el('span', { class: 'dot', role: 'img', 'aria-label': S.chatTabUnread(t.unread) }), only)
+  }
+}
+
 function combinedBody(d: CombinedDeps, selection: string[], labels: Record<string, string>): HTMLElement {
   const own = selection.length === 1 ? d.sources.find((s) => s.id === selection[0])?.view : undefined
   if (own) return el('div', { class: 'msg-ext', 'data-msg-source': selection[0] }, own())
