@@ -134,3 +134,87 @@ describe('sign-in', () => {
     expect(localStorage.getItem(SESSION_KEY)).toBeNull()
   })
 })
+
+/* c30 matrix-rooms-live */
+import { chatView } from '../../src/messenger_combined_view.ts'
+
+const room = (id, title, lastAt, extra = {}) => ({ id, title, lastAt, unread: 0, encrypted: true, ...extra })
+const engineStub = (rooms) => {
+  let cb = null
+  return { rooms: () => rooms, onChange: (f) => { cb = f; return () => { cb = null } }, fire: () => cb?.(), get listening() { return cb !== null } }
+}
+const withEngine = (rooms, hostOver = {}) => {
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session)); localStorage.setItem(READ_HERE_KEY, '1')
+  const engine = engineStub(rooms)
+  let up = !hostOver.start // a host with its own start() only has the engine once started
+  const host = stubHost({ engine: () => (up ? engine : null), ...hostOver, ...(hostOver.start ? { start: async () => { up = true; await hostOver.start() } } : {}) })
+  const k = mkHooks()
+  k.h.state = () => ({ people: [{ id: 'p1', peerId: 'peer-robin', channels: { matrix: '@robin:example.test' } }] })
+  return { engine, host, ...k, src: matrixMessenger(k.h, host) }
+}
+
+describe('thread list from the engine', () => {
+  it('rooms newest first, with the bridge network as its display name, unread and the matching person', async () => {
+    const { src } = withEngine([
+      room('!a:example.test', 'Old group', 100),
+      room('!b:example.test', 'Robin Example', 300, { network: 'whatsapp', dmUserId: '@robin:example.test', unread: 2 }),
+      room('!c:example.test', 'Book club', 200, { network: 'signal' }),
+    ])
+    const t = await src.threads()
+    expect(t.map((x) => x.title)).toEqual(['Robin Example', 'Book club', 'Old group'])
+    expect(t[0]).toMatchObject({ id: '!b:example.test', unread: 2, network: 'WhatsApp', peerId: 'peer-robin' })
+    expect(t[1].network).toBe('Signal')
+    expect(t[2]).not.toHaveProperty('network')
+  })
+  it('waits for the engine to come up before listing (start is awaited)', async () => {
+    const order = []
+    const { src } = withEngine([room('!a:example.test', 'One', 1)], { start: async () => { order.push('start') } })
+    await src.threads(); order.push('listed')
+    expect(order).toEqual(['start', 'listed'])
+  })
+  it('a refused engine falls back to the REST list and keeps the note', async () => {
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({ rooms: { join: { '!r:example.test': { state: { events: [{ type: 'm.room.name', content: { name: 'Via REST' } }] } } } } }) }))
+    const { src } = withEngine([], { engine: () => null, note: () => 'failed' })
+    const t = await src.threads()
+    expect(t.map((x) => x.title)).toEqual(['Via REST'])
+  })
+})
+
+describe('engine changes', () => {
+  it('redraw the Chat list, but only while a merged list is on screen', async () => {
+    const { src, engine, h } = withEngine([room('!a:example.test', 'One', 1)])
+    let redraws = 0
+    h.redraw = () => { redraws++ }
+    await src.threads()
+    expect(engine.listening).toBe(true)
+    const box = document.createElement('div'); box.setAttribute('data-msg-merged', ''); document.body.append(box)
+    engine.fire(); expect(redraws).toBe(0) // a tick with the same rooms changes nothing the list shows
+    engine.rooms = () => [room('!a:example.test', 'One', 2)]
+    box.remove()
+    engine.fire(); expect(redraws).toBe(0) // changed rooms, but no merged list on screen
+    document.body.append(box)
+    engine.fire(); expect(redraws).toBe(1)
+    box.remove()
+  })
+  it('subscribe once however often the list is asked for', async () => {
+    const { src, engine } = withEngine([room('!a:example.test', 'One', 1)])
+    let subs = 0
+    const orig = engine.onChange
+    engine.onChange = (f) => { subs++; return orig(f) }
+    await src.threads(); await src.threads(); await src.threads()
+    expect(subs).toBe(1)
+  })
+})
+
+describe('combined list row', () => {
+  it('shows the bridge network as a second label, none for a plain room', async () => {
+    const { src } = withEngine([room('!b:example.test', 'Robin Example', 300, { network: 'whatsapp' }), room('!c:example.test', 'Plain', 200)])
+    localStorage.setItem('trustweb.ui.chatSources', JSON.stringify(['trustweb', 'matrix']))
+    const v = chatView({ sources: [src], trustweb: () => [], openTrustweb: () => {}, dndSince: () => undefined, redraw: () => {} })
+    await flush(); await flush()
+    const rows = Array.from(v.body.querySelectorAll('.src-row'))
+    expect(rows.map((r) => r.getAttribute('data-msg-thread'))).toEqual(['!b:example.test', '!c:example.test'])
+    expect(rows[0].querySelector('.src-net')?.textContent).toBe('WhatsApp')
+    expect(rows[1].querySelector('.src-net')).toBeNull()
+  })
+})

@@ -112,7 +112,7 @@ class Engine implements MatrixEngine {
         id: r.roomId, title: r.name || r.roomId, lastAt: r.getLastActiveTimestamp(), unread: r.getUnreadNotificationCount(),
         encrypted: c.isRoomEncrypted(r.roomId), ...(network ? { network } : {}), ...(dm ? { dmUserId: dm } : {}),
       }
-    }).sort((a, b) => b.lastAt - a.lastAt)
+    })
   }
 
   timeline(roomId: string): EngineMsg[] {

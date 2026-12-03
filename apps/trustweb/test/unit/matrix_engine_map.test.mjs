@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-AMPL-1.0 OR AGPL-3.0-or-later
 /** c30 matrix-engine: the pure mappers. Invented people ("Ada Example", "Robin Example"), no SDK, no network. */
-import { bridgeNetwork, mapEvent, mediaLabel, normalizeRecoveryKey } from '../../src/ext/matrix/matrix_engine_map.ts'
+import { bridgeNetwork, mapEvent, mediaLabel, networkLabel, normalizeRecoveryKey } from '../../src/ext/matrix/matrix_engine_map.ts'
 
 const ctx = { me: '@ada:example.test', nameOf: (id) => ({ '@ada:example.test': 'Ada Example', '@robin:example.test': 'Robin Example' })[id] ?? '' }
 const ev = (type, content, extra = {}) => ({ type, event_id: '$e1', sender: '@robin:example.test', origin_server_ts: 1700000000000, content, ...extra })
@@ -83,5 +83,19 @@ describe('normalizeRecoveryKey', () => {
   })
   it('zero-width marks from a paste go too', () => {
     expect(normalizeRecoveryKey('EsTc​ 1Fgh‍ ﻿xyz')).toBe('EsTc1Fghxyz')
+  })
+})
+
+/* c30 matrix-rooms-live */
+describe('networkLabel', () => {
+  it('names the bridged networks the way their apps write them', () => {
+    expect(networkLabel('whatsapp')).toBe('WhatsApp')
+    expect(networkLabel('signal')).toBe('Signal')
+    expect(networkLabel('telegram')).toBe('Telegram')
+  })
+  it('any other protocol id: capitalised, never empty', () => {
+    expect(networkLabel('discord')).toBe('Discord')
+    expect(networkLabel('gmessages')).toBe('Gmessages')
+    expect(networkLabel('')).toBe('')
   })
 })

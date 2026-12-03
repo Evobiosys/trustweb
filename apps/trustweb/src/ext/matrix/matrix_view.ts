@@ -6,9 +6,11 @@ import { browserOpenEnv, openLocalFirst } from '../../messenger_links'
 import { setSourceOff } from '../../messenger_combined_view'
 import { S } from '../../strings'
 import type { ExtHooks, MessengerSource, ThreadSummary } from '../registry'
-import { DEFAULT_HOMESERVER, ELEMENT_LINK, elementXUri, loginTokenFrom, normalizeHomeserver, parseMessages, parseSession, parseSync, pickLogin, ssoRedirectUrl, type MatrixSession } from './matrix'
+import { DEFAULT_HOMESERVER, ELEMENT_LINK, elementXUri, loginTokenFrom, matchPeer, normalizeHomeserver, parseMessages, parseSession, parseSync, pickLogin, ssoRedirectUrl, type MatrixSession } from './matrix'
 import { createClient } from './matrix_io'
 import { browserEngineHost, type EngineHost } from './matrix_engine_host' // c30 matrix-engine
+import { networkLabel } from './matrix_engine_map' // c30 matrix-rooms-live
+import type { MatrixEngine } from './matrix_engine_types' // c30 matrix-rooms-live
 
 const SESSION_KEY = 'trustweb.matrix.session'
 const PENDING_KEY = 'trustweb.matrix.sso-hs'
@@ -50,6 +52,19 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
     const u = new URL(location.href); u.searchParams.delete('loginToken')
     history.replaceState(history.state, '', u.pathname + u.search + u.hash)
     void client.loginToken(pendingHs, token).then((s) => { adopt(s); h.redraw() }, () => h.toast(T.signInFailed))
+  }
+
+  /** c30 matrix-rooms-live: one subscription per engine; a change redraws the Chat list only while that list is on screen. */
+  let watched: MatrixEngine | null = null
+  let unwatch: (() => void) | null = null
+  let shown = ''
+  const watch = (e: MatrixEngine): void => {
+    shown = JSON.stringify(e.rooms())
+    if (watched === e) return
+    unwatch?.()
+    watched = e
+    // Only a changed room list redraws (a sync tick changes nothing the list shows, and a redraw would close the open account details).
+    unwatch = e.onChange(() => { const now = JSON.stringify(e.rooms()); if (now !== shown && document.querySelector('[data-msg-merged]')) h.redraw() })
   }
 
   const readRoom = (s: MatrixSession, id: string): void => {
@@ -136,8 +151,14 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
     threads: async () => {
       const s = loadSession()
       if (!s) return []
-      // c30 matrix-engine: with "read here" on the encrypted reader starts (lazy chunk); a refusal shows one plain line (matrix_engine_host.ts).
-      if (localStorage.getItem(READ_HERE_KEY) === '1' && !host.engine() && !host.note()) void host.start(s).then(() => { if (host.note()) h.redraw() })
+      // c30 matrix-engine: with "read here" on the encrypted reader starts (lazy chunk); a refusal leaves one plain line (matrix_engine_host.ts) and the REST list below.
+      if (localStorage.getItem(READ_HERE_KEY) === '1' && !host.engine() && !host.note()) await host.start(s)
+      const engine = host.engine()
+      if (engine) { // c30 matrix-rooms-live: the engine's rooms, as Element names them; the list follows the engine without a reload
+        watch(engine)
+        cache = engine.rooms().map((r) => { const peerId = r.dmUserId ? matchPeer(r.dmUserId, h.state().people) : undefined; return { id: r.id, title: r.title, lastAt: r.lastAt, unread: r.unread, ...(peerId ? { peerId } : {}), ...(r.network ? { network: networkLabel(r.network) } : {}) } }).sort((a, b) => b.lastAt - a.lastAt)
+        return cache
+      }
       cache = parseSync(await client.sync(s), h.state().people)
       return cache
     },

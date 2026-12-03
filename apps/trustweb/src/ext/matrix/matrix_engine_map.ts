@@ -57,3 +57,8 @@ export function mapEvent(e: RawEvent, ctx: MapCtx): EngineMsg | null {
   if (msgtype === 'm.notice') return { ...base, kind: 'notice', text: c.body }
   return { ...base, kind: 'text', text: msgtype === 'm.emote' ? `* ${base.senderName} ${c.body}` : c.body }
 }
+
+const NETWORKS: Record<string, string> = { whatsapp: 'WhatsApp', signal: 'Signal', telegram: 'Telegram' }
+
+/** The display name of a bridge protocol id: the three known networks as their apps write them, anything else capitalised. */
+export const networkLabel = (id: string): string => NETWORKS[id] ?? id.charAt(0).toUpperCase() + id.slice(1)
