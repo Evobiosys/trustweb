@@ -10,7 +10,7 @@ import { DEFAULT_HOMESERVER, ELEMENT_LINK, elementXUri, loginTokenFrom, matchPee
 import { createClient } from './matrix_io'
 import { browserEngineHost, type EngineHost } from './matrix_engine_host' // c30 matrix-engine
 import { networkLabel } from './matrix_engine_map' // c30 matrix-rooms-live
-import type { MatrixEngine } from './matrix_engine_types' // c30 matrix-rooms-live
+import type { EngineMsg, MatrixEngine } from './matrix_engine_types' // c30 matrix-rooms-live
 
 const SESSION_KEY = 'trustweb.matrix.session'
 const PENDING_KEY = 'trustweb.matrix.sso-hs'
@@ -67,17 +67,42 @@ export function matrixMessenger(h: ExtHooks, host: EngineHost = browserEngineHos
     unwatch = e.onChange(() => { const now = JSON.stringify(e.rooms()); if (now !== shown && document.querySelector('[data-msg-merged]')) h.redraw() })
   }
 
+  /** c30 matrix-room-read: the decrypted timeline, oldest first, live; the scroll stays where the reader is. */
+  const readEngineRoom = (engine: MatrixEngine, id: string, scroller: HTMLElement, list: HTMLElement): void => {
+    const hint = el('p', { class: 'meta verify-hint', 'data-matrix-verify-hint': '', hidden: true }, [T.verifyHint])
+    const earlier = scroller.querySelector('.earlier-btn') as HTMLElement
+    const line = (m: EngineMsg): HTMLElement => el('p', { class: 'msg-line' + (m.mine ? ' mine' : '') + (m.failed ? ' failed' : ''), 'data-matrix-msg': m.id }, [
+      el('b', {}, [m.senderName + ' ']),
+      m.kind === 'undecryptable' ? el('i', {}, [T.encrypted]) : m.kind === 'notice' ? el('i', {}, [m.text]) : m.kind === 'media' ? T.attachment(m.text) : m.text,
+    ])
+    const paint = (keep: 'bottom' | 'place' | null): void => {
+      const ms = engine.timeline(id)
+      const wasBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40
+      const above = scroller.scrollHeight - scroller.scrollTop
+      list.replaceChildren(...(ms.length ? ms.map(line) : [el('p', { class: 'empty' }, [T.noText])]))
+      if (keep === 'bottom' || (keep === null && wasBottom)) scroller.scrollTop = scroller.scrollHeight
+      else if (keep === 'place') scroller.scrollTop = scroller.scrollHeight - above
+      void engine.verifyState().then((v) => { hint.hidden = v.deviceVerified || !ms.some((m) => m.kind === 'undecryptable') })
+    }
+    scroller.insertBefore(hint, list)
+    earlier.addEventListener('click', () => { void engine.loadEarlier(id).then((more) => { if (!more) earlier.remove(); paint('place') }, () => paint('place')) })
+    const off = engine.onChange(() => { if (!list.isConnected) off(); else paint(null) })
+    paint('bottom')
+  }
+
   const readRoom = (s: MatrixSession, id: string): void => {
     const list = el('div', { class: 'msg-room', 'data-matrix-room': '' }, [el('p', { class: 'meta' }, [S.msgLoading])])
     const title = cache.find((t) => t.id === id)?.title ?? T.roomTitle
-    h.page(title, [
-      el('div', { class: 'scroll' }, [
+    const engine = host.engine() // c30 matrix-room-read
+    const scroller = el('div', { class: 'scroll' }, [
         el('p', { class: 'meta' }, [el('a', { href: ELEMENT_LINK(id), target: '_blank', rel: 'noopener', 'data-matrix-open-element': '', onclick: (e: Event) => { e.preventDefault(); openElementX(id) } }, [T.openElement]), ...info(T.roomHint, T.roomInfo)]),
         el('p', { class: 'meta' }, [T.code, ...info(T.codeHint, T.code)]),
         codeField(id, h.toast),
+        ...(engine ? [el('button', { class: 'btn btn-ghost btn-sm earlier-btn', 'data-matrix-earlier': '' }, [T.earlier])] : []),
         list,
-      ]),
-    ], 'matrix-room')
+      ])
+    h.page(title, [scroller], 'matrix-room')
+    if (engine) { readEngineRoom(engine, id, scroller, list); return } // c30 matrix-room-read
     void client.messages(s, id).then((body) => {
       const ms = parseMessages(body)
       list.replaceChildren(...(ms.length ? ms.map((m) => el('p', { class: 'msg-line', 'data-matrix-msg': m.id }, [

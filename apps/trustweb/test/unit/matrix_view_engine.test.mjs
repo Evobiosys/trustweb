@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-AMPL-1.0 OR AGPL-3.0-or-later
 /** c30 matrix-engine: the Matrix messenger source with a STUB engine host (no SDK, no wasm, no network). Invented people only. */
 import { matrixMessenger } from '../../src/ext/matrix/matrix_view.ts'
+import { S } from '../../src/strings.ts'
 
 const SESSION_KEY = 'trustweb.matrix.session'
 const READ_HERE_KEY = 'trustweb.matrix.read-here'
@@ -216,5 +217,121 @@ describe('combined list row', () => {
     expect(rows.map((r) => r.getAttribute('data-msg-thread'))).toEqual(['!b:example.test', '!c:example.test'])
     expect(rows[0].querySelector('.src-net')?.textContent).toBe('WhatsApp')
     expect(rows[1].querySelector('.src-net')).toBeNull()
+  })
+})
+
+/* c30 matrix-room-read */
+const msg = (id, at, over = {}) => ({ id, sender: '@robin:example.test', senderName: 'Robin Example', at, kind: 'text', text: `text ${id}`, mine: false, ...over })
+const roomEngine = (initial, over = {}) => {
+  let cb = null
+  let list = initial
+  const e = {
+    rooms: () => [room('!r:example.test', 'Book club', 5, { encrypted: true })],
+    timeline: () => list,
+    set: (l) => { list = l },
+    loadEarlier: vi.fn(async () => false),
+    verifyState: async () => ({ crossSigningOnAccount: true, deviceVerified: false, backup: 'available' }),
+    onChange: (f) => { cb = f; return () => { cb = null } },
+    fire: () => cb?.(),
+    get listening() { return cb !== null },
+    ...over,
+  }
+  return e
+}
+const openRoom = async (engine) => {
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session)); localStorage.setItem(READ_HERE_KEY, '1')
+  const k = mkHooks()
+  const host = stubHost({ engine: () => engine })
+  const src = matrixMessenger(k.h, host)
+  await src.threads()
+  src.open('!r:example.test')
+  const page = k.pages.at(-1)
+  const root = document.createElement('div'); root.append(...page.body); document.body.append(root)
+  await flush()
+  return { page, root, src, host }
+}
+const lines = (root) => Array.from(root.querySelectorAll('.msg-line'))
+
+describe('room page from the engine', () => {
+  afterEach(() => { document.body.replaceChildren() })
+  it('shows the decrypted timeline oldest first, with sender names and own messages marked', async () => {
+    const e = roomEngine([msg('$1', 1), msg('$2', 2, { sender: '@ada:example.test', senderName: 'Ada Example', mine: true, text: 'reply' })])
+    const { root, page } = await openRoom(e)
+    expect(page.mark).toBe('matrix-room')
+    expect(page.title).toBe('Book club')
+    const l = lines(root)
+    expect(l.map((n) => n.textContent)).toEqual(['Robin Example text $1', 'Ada Example reply'])
+    expect(l[0].classList.contains('mine')).toBe(false)
+    expect(l[1].classList.contains('mine')).toBe(true)
+  })
+  it('media is a labelled placeholder, a notice is quiet, an unreadable message is the encrypted italic', async () => {
+    const e = roomEngine([msg('$1', 1, { kind: 'media', text: 'IMG_1.jpg' }), msg('$2', 2, { kind: 'notice', text: 'bridge connected' }), msg('$3', 3, { kind: 'undecryptable', text: '' })])
+    const { root } = await openRoom(e)
+    const l = lines(root)
+    expect(l[0].textContent).toContain('IMG_1.jpg')
+    expect(l[0].querySelector('a')).toBeNull()
+    expect(l[1].querySelector('i')?.textContent).toBe('bridge connected')
+    expect(l[2].querySelector('i')?.textContent).toBe(S.matrix.encrypted)
+  })
+  it('the verify hint shows only while something is unreadable AND this device is not verified', async () => {
+    const hint = (root) => { const n = root.querySelector('.verify-hint'); return n && !n.hidden ? n : null }
+    const unread = [msg('$1', 1, { kind: 'undecryptable', text: '' })]
+    expect(hint((await openRoom(roomEngine(unread))).root)).not.toBeNull()
+    document.body.replaceChildren()
+    const verified = roomEngine(unread, { verifyState: async () => ({ crossSigningOnAccount: true, deviceVerified: true, backup: 'restored' }) })
+    expect(hint((await openRoom(verified)).root)).toBeNull()
+    document.body.replaceChildren()
+    expect(hint((await openRoom(roomEngine([msg('$1', 1)]))).root)).toBeNull()
+  })
+  it('"Earlier messages" loads more and goes away when nothing is left', async () => {
+    const e = roomEngine([msg('$1', 1)], { loadEarlier: vi.fn(async () => false) })
+    const { root } = await openRoom(e)
+    const btn = root.querySelector('.earlier-btn')
+    expect(btn).not.toBeNull()
+    btn.click(); await flush()
+    expect(e.loadEarlier).toHaveBeenCalledWith('!r:example.test')
+    expect(root.querySelector('.earlier-btn')).toBeNull()
+  })
+  it('"Earlier messages" stays while more are left', async () => {
+    const e = roomEngine([msg('$1', 1)], { loadEarlier: vi.fn(async () => true) })
+    const { root } = await openRoom(e)
+    root.querySelector('.earlier-btn').click(); await flush()
+    expect(root.querySelector('.earlier-btn')).not.toBeNull()
+  })
+  it('a new message appears without a reload; the subscription ends with the page', async () => {
+    const e = roomEngine([msg('$1', 1)])
+    const { root } = await openRoom(e)
+    expect(lines(root)).toHaveLength(1)
+    e.set([msg('$1', 1), msg('$2', 2, { text: 'hello 2' })]); e.fire(); await flush()
+    expect(lines(root).map((n) => n.textContent)).toEqual(['Robin Example text $1', 'Robin Example hello 2'])
+    root.remove()
+    e.fire(); await flush()
+    expect(e.listening).toBe(false)
+  })
+  it('scroll: stays at the bottom when it was at the bottom, keeps its place otherwise', async () => {
+    const e = roomEngine([msg('$1', 1)])
+    const { root } = await openRoom(e)
+    const sc = root.querySelector('.scroll')
+    const height = () => 900 + 100 * root.querySelectorAll('.msg-line').length // each line is 100 px tall
+    Object.defineProperty(sc, 'scrollHeight', { get: height, configurable: true })
+    Object.defineProperty(sc, 'clientHeight', { value: 500, configurable: true })
+    sc.scrollTop = height() - 500 // at the bottom
+    e.set([msg('$1', 1), msg('$2', 2)]); e.fire(); await flush()
+    expect(sc.scrollTop).toBe(height())
+    sc.scrollTop = 100 // reading older text
+    e.set([msg('$1', 1), msg('$2', 2), msg('$3', 3)]); e.fire(); await flush()
+    expect(sc.scrollTop).toBe(100)
+  })
+  it('without the engine the room page stays the REST one', async () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session)); localStorage.setItem(READ_HERE_KEY, '1')
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({ chunk: [] }) }))
+    const k = mkHooks()
+    const src = matrixMessenger(k.h, stubHost({ note: () => 'failed' }))
+    src.open('!r:example.test')
+    expect(k.pages.at(-1).mark).toBe('matrix-room')
+    const root = document.createElement('div'); root.append(...k.pages.at(-1).body)
+    await flush(); await flush()
+    expect(root.querySelector('.earlier-btn')).toBeNull()
+    expect(root.textContent).toContain(S.matrix.noText)
   })
 })

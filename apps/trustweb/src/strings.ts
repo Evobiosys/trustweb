@@ -1691,7 +1691,7 @@ export const S = {
     elementX: 'Open Element X',
     notNow: 'Not now',
     privacyInfo: 'About privacy',
-    privacy: 'Your sign-in key is kept on this device only. It is never part of your synced record and goes nowhere but your Matrix server. Your password is never stored. TrustWeb only reads: it lists your rooms and shows recent text. It cannot send, and it cannot read encrypted rooms; those open in Element X. Element X stays the place to write.',
+    privacy: 'Your sign-in key is kept on this device only. It is never part of your synced record and goes nowhere but your Matrix server. Your password is never stored. TrustWeb only reads: it lists your rooms and shows text. Encrypted rooms are opened on this device, with keys that stay on this device. It cannot send; Element X stays the place to write.', // c30 matrix-room-read
     signedIn: (id: string) => `Signed in as ${id}.`,
     signOut: 'Sign out',
     signedOut: 'Signed out of Matrix on this device.',
@@ -1707,10 +1707,14 @@ export const S = {
     encrypted: 'Encrypted: open in Element X',
     noText: 'No recent text messages.',
     roomInfo: 'About this view',
-    roomHint: 'Read only: the last 30 text messages. Encrypted messages are not shown here, and TrustWeb cannot send. Element X does both.',
+    roomHint: 'Reading only: text shows here, photos and files as a name, replies, reactions and edits not at all. Writing stays in Element X.', // c30 matrix-room-read
     /* c30 matrix-engine */
     noteOtherTab: 'Matrix chats are open in another tab of this browser, so encrypted messages cannot be read in this tab.',
     noteFailed: 'The reader for encrypted messages did not start in this browser, so encrypted messages cannot be read here. They open in Element X.',
+    /* c30 matrix-room-read */
+    earlier: 'Earlier messages',
+    attachment: (name: string) => `Attachment: ${name}`,
+    verifyHint: 'Some older messages stay closed until this device is verified. Verifying it unlocks them.',
   },
   // Wave 27 (msg-geb): Geb through a bridge on the user's own computer (src/ext/geb).
   whatsapp: {
