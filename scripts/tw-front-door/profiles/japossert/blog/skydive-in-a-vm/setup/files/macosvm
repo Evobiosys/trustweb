@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: LicenseRef-AMPL-1.0 OR AGPL-3.0-or-later
+# macosvm [name|skydive] [start] [cpu=N] [mem=GB] [disk=GB] [base=<image>] [stop] [reset] [help]   (any order)
+#  - no name: the VM opened last (default skydive). skydive / 4skydive: the Skydive VM (Skydive, Freefall, ChatGPT installed; 8 CPU, 24 GB, 80 GB).
+#  - any other name: a new Tart VM cloned from the clean base VM "original" (no Skydive) with the LATEST settings you chose (~/.config/macosvm/settings).
+#    Giving cpu=/mem=/disk=/base= uses them and saves them as the new "latest" for the next VM.
+# Tart = Apple Virtualization.framework; UTM cannot open Tart VMs.
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+CFG="$HOME/.config/macosvm/settings"; mkdir -p "$(dirname "$CFG")"
+[ -f "$CFG" ] || printf 'CPU=8\nMEM=24\nDISK=80\nBASE=original\n' > "$CFG"
+. "$CFG"
+case "$BASE" in skydive-test|original-skydive) BASE=original;; esac
+S_CPU=$CPU; S_MEM=$MEM; S_DISK=$DISK; S_BASE=$BASE
+NAME=; ACTION=start; SAVE=
+for a in "$@"; do case "$a" in
+  start|run) ;; mic) MIC=1;; help|-h|--help) HELP=1;; stop) ACTION=stop;; reset) RESET=1;;
+  cpu=*) CPU=${a#cpu=}; SAVE=1;; mem=*) MEM=${a#mem=}; SAVE=1;; disk=*) DISK=${a#disk=}; SAVE=1;; base=*) BASE=${a#base=}; SAVE=1;;
+  -*|*=*) echo "unknown option $a"; exit 2;; *) NAME=$a;; esac; done
+[ -n "$HELP" ] && { echo "usage: macosvm [name|skydive] (no name = last opened) [cpu=N mem=GB disk=GB base=image] [stop] [reset]"; echo "latest settings: CPU=$CPU MEM=${MEM}GB DISK=${DISK}GB BASE=$BASE"; tart list | awk '$1=="local"'; exit 0; }
+[ -n "$SAVE" ] && { S_CPU=$CPU; S_MEM=$MEM; S_DISK=$DISK; S_BASE=$BASE; }
+[ -n "$NAME" ] || NAME=${LAST:-skydive}
+[ "$NAME" = 4skydive ] && NAME=skydive
+if [ "$NAME" = skydive ]; then VM=skydive; CPU=8; MEM=24; DISK=80; SAVE=; TITLE="MacOS-VM(Skydive)"
+else VM=$NAME; TITLE="MacOS-VM($NAME)"; fi
+save() { printf 'CPU=%s\nMEM=%s\nDISK=%s\nBASE=%s\nLAST=%s\n' "$S_CPU" "$S_MEM" "$S_DISK" "$S_BASE" "$1" > "$CFG"; }
+SHARE="$HOME/VMshare/$NAME"; mkdir -p "$SHARE"   # in the VM: /Volumes/My Shared Files/<name>
+state() { tart list | awk -v v="$VM" '$1=="local" && $2==v {print $NF}'; }
+note() { osascript -e "display notification \"$1\" with title \"$TITLE\"" 2>/dev/null; echo "$1"; }
+if [ $ACTION = stop ]; then tart stop "$VM" && note "stopped $VM"; exit 0; fi
+if [ -n "$RESET" ]; then
+  [ "$VM" = original ] && { note "reset refused: original is the clean base every VM is cloned from"; exit 1; }
+  [ "$VM" = skydive ] && { note "reset refused: skydive holds the only Skydive install; make a copy first: macosvm <name> base=skydive"; exit 1; }
+  [ "$(osascript -e "button returned of (display dialog \"Delete VM $VM and re-clone it from $BASE? Everything inside it is lost.\" buttons {\"Cancel\",\"Reset\"} default button \"Cancel\" with icon caution)")" = Reset ] || exit 1
+  tart stop "$VM" 2>/dev/null; tart delete "$VM"
+fi
+if [ -z "$(state)" ]; then
+  if tart list | awk -v b="$BASE" '$1=="local" && $2==b && $NF=="running"{f=1} END{exit !f}'; then note "stop $BASE first (macosvm stop), then repeat: a running VM cannot be copied cleanly"; exit 1; fi
+  note "creating $VM from $BASE (APFS clone, uses only the space it changes)"; tart clone "$BASE" "$VM" || { note "clone failed"; exit 1; }
+fi
+[ "$(state)" = running ] && { save "$NAME"; note "$VM already running"; exit 0; }
+if [ "$VM" = skydive ]; then save "$NAME"; note "starting skydive with the Skydive Exchange + second shared folder, clipboard off"; exec "$HOME/.local/bin/skydive_jail.sh" start; fi
+tart set "$VM" --cpu $CPU --memory $((MEM*1024)) --disk-size $DISK
+AUDIOFLAG=--no-audio; [ -n "$MIC" ] && AUDIOFLAG=   # default: VM cannot hear; "macosvm mic" attaches host audio
+nohup tart run "$VM" --no-clipboard $AUDIOFLAG --dir="$NAME":"$SHARE" >"/tmp/$VM-tart.log" 2>&1 &
+save "$NAME"
+note "started $VM: $CPU CPU, ${MEM} GB, ${DISK} GB. Login admin/admin"

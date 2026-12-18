@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skydive VM setup files</title><meta name="description" content="Scripts for running Skydive in a Tart VM: start muted, manual clipboard, mic toggle.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/japossert/blog/blog.css"></head><body><main>
+<nav><a href="/japossert/blog/skydive-in-a-vm/">&larr; Back to the post</a></nav>
+<h1>Skydive VM setup</h1>
+<p class="meta">Files from Jakob Possert-Bienzle's own setup, 19 December 2026</p>
+<p class="note"><strong>AI-written.</strong> An AI agent wrote this text from Jakob's own working sessions and the test evidence they produced. Jakob reviews it; it is not his own wording.</p>
+
+<p><a href="skydive-vm-setup.tar.gz"><strong>Download all files (skydive-vm-setup.tar.gz)</strong></a>, or read them one by one:</p>
+<ul>
+<li><a href="files/macosvm.txt"><code>macosvm</code></a> &ndash; Start, stop, clone and size Tart VMs. Starts every VM muted with clipboard sharing off; the Skydive VM goes through skydive_jail.sh.</li>
+<li><a href="files/skydive_jail.sh.txt"><code>skydive_jail.sh</code></a> &ndash; The jail: starts the Skydive VM with two read-write shared folders, no clipboard, mic/speaker switches. Subcommands: start, cancel, status, voice on|off, mic on|off.</li>
+<li><a href="files/vm_mic_toggle.sh.txt"><code>vm_mic_toggle.sh</code></a> &ndash; Restarts a running VM with audio on or off, keeping its other flags (Tart cannot change audio while running).</li>
+<li><a href="files/vm_paste_push.sh.txt"><code>vm_paste_push.sh</code></a> &ndash; Mac clipboard text into the VM clipboard over SSH. Called only on a manual &#8984;V in the VM window.</li>
+<li><a href="files/vm_copy_pull.sh.txt"><code>vm_copy_pull.sh</code></a> &ndash; VM clipboard text into the Mac clipboard over SSH. Called only after a manual &#8984;C or &#8984;X in the VM window.</li>
+<li><a href="files/vm_paste.lua.txt"><code>vm_paste.lua</code></a> &ndash; Hammerspoon module: watches &#8984;V/&#8984;C/&#8984;X while the Tart window is frontmost and calls the two scripts above.</li>
+<li><a href="files/vm_mic_menu.lua.txt"><code>vm_mic_menu.lua</code></a> &ndash; Hammerspoon module: menu-bar badge "VM mic" showing which running VM can hear you; rows to start/stop VMs and flip the microphone. The rows register with a menu helper (<code>_G.featureToggles.addMenu</code>) that you may not have; without it the badge still works.</li>
+</ul>
+<p>Licence: each file carries <code>LicenseRef-AMPL-1.0 OR AGPL-3.0-or-later</code>. The texts: <a href="LICENSE-AMPL-1.0">AMPL-1.0</a>, <a href="LICENSE-AGPL-3.0">AGPL-3.0</a>.</p>
+
+<h2>Install, roughly</h2>
+<p>You need a Mac on Apple silicon, <a href="https://tart.run">Tart</a>, and (for the clipboard bridge and menu badge) <a href="https://www.hammerspoon.org">Hammerspoon</a>.</p>
+<ol>
+<li>Copy the five shell scripts to <code>~/.local/bin/</code> and make them executable.</li>
+<li>Create a clean base VM called <code>original</code> and a Skydive VM called <code>skydive</code> (<code>tart clone</code> from an image, install ChatGPT for macOS in <code>skydive</code>). Tart's default login is <code>admin</code> / <code>admin</code>: change it.</li>
+<li>For the clipboard bridge, make a dedicated key (<code>ssh-keygen -t ed25519 -f ~/.ssh/vm_paste_ed25519</code>), add its public half to <code>~admin/.ssh/authorized_keys</code> in the VM and enable Remote Login there. Never share the private key.</li>
+<li>Copy the two Lua files into <code>~/.hammerspoon/</code> and add <code>require("vm_paste")</code> and <code>require("vm_mic_menu")</code> to <code>init.lua</code>.</li>
+<li>Start with <code>macosvm skydive</code>. The jail script makes <code>~/Desktop/Skydive Exchange</code> and <code>~/Documents/skydive-share</code> (override with <code>SKYDIVE_SHARE2</code>) and shares both read-write.</li>
+</ol>
+<p><strong>Caveats:</strong> I adjusted paths and removed personal names when preparing these files for publication, and I checked only that the shell scripts parse. Read each script before you run it; the clipboard bridge accepts text from the VM into your Mac clipboard, so treat that text as untrusted.</p>
+</main></body></html>
