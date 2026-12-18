@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skydive wants full control of your Mac. Give it a VM instead.</title><meta name="description" content="Skydive needs the macOS control-everything permission to start. Run it in a VM, with these tools.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/japossert/blog/blog.css"></head><body><main>
+<nav><a href="/japossert/blog/">&larr; Blog</a> &middot; <a href="/japossert">Jakob Possert-Bienzle</a></nav>
+<h1>Skydive wants full control of your Mac. Give it a VM instead.</h1>
+<p class="meta">19 December 2026 &middot; Jakob Possert-Bienzle</p>
+<p class="note"><strong>AI-written.</strong> An AI agent wrote this text from Jakob's own working sessions and the test evidence they produced. Jakob reviews it; it is not his own wording.</p>
+
+<h2>Short answer</h2>
+<p>Skydive, the computer-control mode inside ChatGPT for macOS, does not start unless macOS has granted it the permission to control everything (the one macOS 26 calls "System &amp; App Protection Override", the successor of Accessibility). I found no supported way to give it less or to wrap it. Run it inside a macOS VM and that permission covers only the VM, not your Mac.</p>
+
+<h2>What was tested</h2>
+<p>One VM (a clone of my Skydive VM, running macOS Tahoe under <a href="https://tart.run">Tart</a>), four permission states, Skydive killed and restarted each time:</p>
+<table>
+<tr><th></th><th>Accessibility / Override</th><th>Screen Recording</th><th>Microphone</th><th>Result</th></tr>
+<tr><td>S1</td><td>granted</td><td>granted</td><td>granted</td><td>Skydive starts and shows its "Control computer" bar</td></tr>
+<tr><td>S2</td><td>off</td><td>granted</td><td>granted</td><td>exits within about a second, no prompt</td></tr>
+<tr><td>S3</td><td>off</td><td>off</td><td>granted</td><td>same as S2</td></tr>
+<tr><td>S4</td><td>off</td><td>off</td><td>off</td><td>same as S2</td></tr>
+</table>
+<p>So with the Override permission off, Skydive silently quits before it shows any macOS permission dialog. The other permissions do not matter while it is off.</p>
+
+<h2>What was not tested</h2>
+<ul>
+<li><strong>Voice and screen features, end to end.</strong> The VM ran headless; the test could neither type nor click. The microphone icon and the control icon appeared in S1, nothing more.</li>
+<li><strong>Other permission combinations.</strong> For example Post Event plus Screen Recording plus Microphone, with Accessibility off. That experiment is queued, not run. "No narrower set works" is therefore shown only for the four states above.</li>
+<li><strong>Making the app believe it has the permission.</strong> I did not pursue that. One AI model declined to build it and I did not try another route. Treat the question as open, not as "impossible". I will not publish how to do it.</li>
+</ul>
+
+<h2>Why a VM is the safe route, and where the limits are</h2>
+<p>Inside the VM, Skydive gets the full permission and can act on anything in the VM. Your Mac sees only what you connect:</p>
+<ul>
+<li><strong>Clipboard sharing is off.</strong> Text moves from the Mac into the VM only when I press &#8984;V in the VM window, and from the VM to the Mac only after I press &#8984;C or &#8984;X there.</li>
+<li><strong>Two shared folders, read-write.</strong> One exchange folder and one more of my choice. Skydive can read and change everything in them. Share nothing you would mind losing.</li>
+<li><strong>Microphone:</strong> the VM can hear only when it was started with audio. Tart can change that only at VM start, so switching it restarts the VM. macOS shows its orange dot while the Mac microphone is in use. In my setup the Skydive VM starts with the microphone on, because I want to talk to it; its speaker output stays off by default.</li>
+<li><strong>Not audited:</strong> Tart's and Apple's virtualization code itself. A bug there could bypass the VM boundary or the microphone indicator. A VM is strong isolation, not a proof.</li>
+<li><strong>Costs:</strong> a macOS VM took 24&nbsp;GB of RAM in my setup, a big part of a 48&nbsp;GB Mac. Run one at a time.</li>
+</ul>
+
+<h2>The tools</h2>
+<p>These small scripts make the VM route convenient: start and stop the VM muted, clone clean VMs, toggle the microphone, a menu-bar badge that shows whether any VM can hear you, and the manual-only clipboard bridge. They are dual-licensed (AMPL-1.0 or AGPL-3.0-or-later).</p>
+<p><a href="/japossert/blog/skydive-in-a-vm/setup/">Setup page with all files, installation steps and a download (tar.gz)</a></p>
+<p class="meta">Evidence: the S1&ndash;S4 run was made on 17 December 2026 in a Tart VM and its screenshots stay with Jakob; the rest of the text describes his own setup.</p>
+</main></body></html>
